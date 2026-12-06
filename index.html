@@ -1,66 +1,1948 @@
-<!DOCTYPE html>
+"""冬夜圣诞树｜旋转的圣诞树、飘雪和滚动的 Python 代码。
+
+用 Python 3 的 IDLE 打开本文件，按 F5；也可以在终端运行 python3 christmas_tree.py。
+程序只用 Python 标准库，离线运行。Windows 也可以用 py christmas_tree.py 启动。
+想加音乐，把自己的 soundtrack.m4a 放在脚本旁边。使用 MP3、WAV 或其他文件名时，
+把下方 MUSIC_FILE 改为对应文件名。有音乐时，右下角的“音乐”按钮可播放或暂停。
+"""
+
+import base64
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import webbrowser
+
+
+MUSIC_FILE = "soundtrack.m4a"
+TREE_COLOR = "#5bb58a"       # Pine needle color
+LIGHT_COLOR = "#ffedbe"      # Champagne light
+TURN_SPEED = -0.275          # Front branches sweep to the right
+SNOW_SPEED = 1.0
+PLAYBACK_SPEED = 0.76        # Pace of the whole scene
+TARGET_FPS = 60
+CODE_SCROLL_SPEED = 50       # Pixels per second
+LIGHT_DENSITY = 1.0          # Fairy lights among the boughs
+GREETING = ""
+
+# From the tip down to the lowest boughs.
+CROWN_PROFILE = [
+    (0.00, 0.012), (0.12, 0.073), (0.26, 0.15),
+    (0.43, 0.25),  (0.58, 0.37),  (0.74, 0.48),
+    (0.83, 0.52),  (0.93, 0.46),  (1.00, 0.29),
+]
+
+
+def crown_radius(depth):
+    for i in range(1, len(CROWN_PROFILE)):
+        top, small = CROWN_PROFILE[i - 1]
+        bottom, large = CROWN_PROFILE[i]
+        if depth <= bottom:
+            part = (depth - top) / (bottom - top)
+            return small + (large - small) * part
+    return CROWN_PROFILE[-1][1]
+
+
+def winding_trail(samples=840):
+    """Trace one rising sweep around the outer boughs."""
+    path = []
+    for i in range(samples + 1):
+        progress = i / samples
+        depth = 0.980 - 0.958 * progress
+        ripple = math.sin(8.7 * depth + 0.4)
+        turns = 3.45 * (1 - progress) + 0.045 * math.sin(math.pi * progress)
+        angle = math.tau * (turns + 0.031 * ripple) + 1.06
+        spread = 1.165 + 0.062 * math.cos(1.6 * angle + depth)
+        radius = crown_radius(depth) * spread + 0.011 + 0.021 * depth
+        drop = (0.009 + 0.02 * depth) * math.sin(angle + 0.43)
+        x = radius * math.cos(angle)
+        y = 1.545 - 1.37 * depth + drop
+        z = radius * math.sin(angle)
+        path.append((x, y, z, progress))
+    return path
+
+
+def grow_sprays(count=165):
+    """Give each shoot its own direction and curl."""
+    rng = random.Random(51225)
+    golden_angle = math.pi * (3 - math.sqrt(5))
+    shoots = []
+    for i in range(count):
+        drift = rng.uniform(-0.50, 0.50)
+        angle = i * golden_angle + drift
+        fraction = (i + rng.random()) / count
+        level = fraction ** 0.71
+        sway = angle * 1.4 + level * 4.0
+        wave = 7.15 * level + 0.38 * math.sin(sway)
+        level -= 0.012 * math.sin(math.tau * wave)
+        level = min(0.998, max(0.008, level))
+        reach = crown_radius(level)
+        reach *= 1 + 0.105 * math.sin(2 * angle + level * 7.6)
+        reach *= 1 + 0.09 * math.cos(3 * angle - level * 9.4)
+        reach *= rng.uniform(0.80, 1.11)
+        bend = 0.27 * math.sin(1.65 * angle + 7 * level)
+        shoots.append({
+            "x": 0.022 * math.sin(8 * level) + rng.uniform(-0.014, 0.014),
+            "y": 1.54 - 1.37 * level + rng.uniform(-0.016, 0.016),
+            "z": 0.018 * math.sin(5 * level + 1) + rng.uniform(-0.014, 0.014),
+            "angle": angle,
+            "length": reach,
+            "width": max(0.007, reach * rng.uniform(0.15, 0.32)),
+            "lift": (0.012 + 0.085 * level) * rng.uniform(-0.22, 1.0),
+            "curl": bend + rng.uniform(-0.42, 0.42),
+            "tint": rng.random(),
+            "seed": rng.randrange(1, 1 << 30),
+        })
+    return shoots
+
+
+def lights_among_branches(count=560):
+    """Scatter fairy lights along a loose spiral."""
+    rng = random.Random(1225)
+    lights = []
+    for i in range(count):
+        depth = ((i + 0.5) / count) ** 0.72
+        angle = math.tau * (3.27 * depth + 0.023 * math.sin(10 * depth)) + 0.48
+        lights.append((depth, angle, rng.uniform(0, math.tau)))
+    return lights
+
+
+def branch_stars(shoots, count=16):
+    """Choose a few real branch tips around the crown."""
+    used = set()
+    lights = []
+    rng = random.Random(1224)
+    golden_angle = math.pi * (3 - math.sqrt(5))
+    for i in range(count):
+        depth = 0.12 + 0.80 * ((i + 0.5) / count) ** 0.82
+        heading = 1.40 + i * golden_angle
+        def distance(shoot):
+            level = (1.54 - shoot["y"]) / 1.37
+            tip_angle = shoot["angle"] + shoot["curl"]
+            turn = 1 - math.cos(tip_angle - heading)
+            return 20 * (level - depth) ** 2 + 0.10 * turn
+        available = (s for s in shoots if s["seed"] not in used)
+        shoot = min(available, key=distance)
+        used.add(shoot["seed"])
+        lights.append((shoot["seed"], rng.uniform(18, 28),
+                       rng.random(), rng.uniform(0, math.tau)))
+    return lights
+
+
+def star_outline():
+    points = []
+    for i in range(10):
+        radius = 1.0 if i % 2 == 0 else 0.43
+        angle = math.pi * i / 5
+        points.append((radius * math.sin(angle), radius * math.cos(angle)))
+    return points
+
+
+def scene_settings():
+    shoots = grow_sprays()
+    return {
+        "treeColor": TREE_COLOR,
+        "trailPath": winding_trail(),
+        "playbackSpeed": PLAYBACK_SPEED,
+        "turnSpeed": TURN_SPEED,
+        "snowSpeed": SNOW_SPEED,
+        "greeting": GREETING,
+        "targetFPS": TARGET_FPS,
+        "codeScrollSpeed": CODE_SCROLL_SPEED,
+        "lightDensity": LIGHT_DENSITY,
+        "shoots": shoots,
+        "branchStars": branch_stars(shoots),
+        "crownProfile": CROWN_PROFILE,
+        "starPoints": star_outline(),
+        "lightPath": lights_among_branches(),
+        "palette": {"skyTop": "#0a102a", "skyHorizon": "#283a6a",
+                    "snowGround": "#17223f", "light": LIGHT_COLOR},
+    }
+
+
+def make_page():
+    # 侧栏从正在运行的 .py 文件读取代码，改过的参数也会显示出来。
+    source = Path(__file__).read_text(encoding="utf-8")
+    excerpt = source.partition("\ndef make_page():")[0]
+    start = excerpt.index("TREE_COLOR =")
+    data = json.dumps({"settings": scene_settings(), "source": excerpt[start:].strip(),
+                       "firstLine": excerpt.count("\n", 0, start) + 1})
+    page = PAGE_TEMPLATE.replace("/*__PYTHON_DATA__*/", data.replace("<", r"\u003c"), 1)
+    return page.replace("<!--__OPTIONAL_MUSIC__-->", music_control(), 1)
+
+
+def music_control():
+    if not MUSIC_FILE:
+        return ""
+    filename = Path(MUSIC_FILE)
+    if filename.name != MUSIC_FILE:
+        return ""
+    types = {".m4a": "audio/mp4", ".mp3": "audio/mpeg", ".wav": "audio/wav",
+             ".aac": "audio/aac", ".ogg": "audio/ogg", ".flac": "audio/flac"}
+    media_type = types.get(filename.suffix.lower())
+    if media_type is None:
+        return ""
+    try:
+        audio = Path(__file__).with_name(MUSIC_FILE).read_bytes()
+    except OSError:
+        return ""
+    if not audio:
+        return ""
+    encoded = base64.b64encode(audio).decode("ascii")
+    return MUSIC_CONTROL.replace("__AUDIO_SOURCE__", f"data:{media_type};base64,{encoded}", 1)
+
+
+def cache_directory():
+    if sys.platform == "darwin":
+        base = Path.home() / "Library" / "Caches"
+    elif sys.platform == "win32":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+    else:
+        base = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache")
+    cache = base / "冬夜圣诞树"
+    cache.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return cache
+
+
+def save_page(directory):
+    page = make_page().encode("utf-8")
+    key = hashlib.sha256(page).hexdigest()[:16]
+    destination = directory / f"winter-{key}.html"
+    if not destination.is_file():
+        with tempfile.TemporaryDirectory(dir=directory) as stage:
+            temp_page = Path(stage) / "scene.html"
+            temp_page.write_bytes(page)
+            temp_page.replace(destination)
+    return destination
+
+
+def native_player(directory):
+    if sys.platform != "darwin":
+        return None
+    key = hashlib.sha256(MAC_PLAYER.encode("utf-8")).hexdigest()[:16]
+    destination = directory / f"WinterNight-{key}"
+    if destination.is_file():
+        return destination
+    compiler = shutil.which("swiftc")
+    if compiler is None:
+        return None
+    with tempfile.TemporaryDirectory(dir=directory) as stage:
+        source = Path(stage) / "main.swift"
+        binary = Path(stage) / "WinterNight"
+        source.write_text(MAC_PLAYER, encoding="utf-8")
+        command = [compiler, str(source), "-O", "-o", str(binary)]
+        sdk = Path("/Library/Developer/CommandLineTools/SDKs/MacOSX.sdk")
+        if sdk.is_dir():
+            command.extend(["-sdk", str(sdk)])
+        subprocess.run(command, check=True, capture_output=True)
+        binary.replace(destination)
+    return destination
+
+
+def main():
+    directory = cache_directory()
+    page = save_page(directory)
+    try:
+        player = native_player(directory)
+        if player is not None:
+            subprocess.run([str(player), str(page)], check=True)
+            return
+    except (OSError, subprocess.CalledProcessError):
+        print("正在使用浏览器打开圣诞树…")
+    if not webbrowser.open(page.as_uri()):
+        print(f"请用浏览器打开这个文件：{page}")
+
+
+# 图形渲染器和 Mac 窗口随这个文件一起保存，可以离线使用。
+PAGE_TEMPLATE = r'''<!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="UTF-8">
-<title>圣诞树</title>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>冬夜圣诞树</title>
 <style>
-  body{margin:0;height:100vh;overflow:hidden;background:#050a18;
-       display:flex;align-items:center;justify-content:center}
-  .tree{position:relative;width:320px;height:430px}
-  .tier{position:absolute;left:50%;transform:translateX(-50%);
-        background:linear-gradient(160deg,#35d07f,#1c7a45);
-        clip-path:polygon(50% 0,100% 100%,0 100%)}
-  .t1{width:150px;height:110px;bottom:240px}
-  .t2{width:220px;height:140px;bottom:140px}
-  .t3{width:290px;height:170px;bottom:30px}
-  .trunk{position:absolute;left:50%;transform:translateX(-50%);
-         bottom:0;width:44px;height:60px;background:#6b3e26;border-radius:4px}
-  .star{position:absolute;left:50%;top:0;transform:translateX(-50%);
-        font-size:42px;color:#ffd93b;text-shadow:0 0 15px #ffd93b;
-        animation:tw 1.5s infinite}
-  @keyframes tw{50%{transform:translateX(-50%) scale(1.2)}}
-  .light{position:absolute;width:10px;height:10px;border-radius:50%;
-         animation:bl 1.3s infinite}
-  @keyframes bl{50%{opacity:.2;transform:scale(.7)}}
-  .snow{position:absolute;top:-10px;background:#fff;border-radius:50%;
-        animation:fall linear infinite}
-  @keyframes fall{to{transform:translateY(110vh) translateX(20px)}}
+:root {
+    color-scheme: dark;
+    --code-width: 32.2%;
+    --code-left: clamp(12px, 1.55vw, 34px);
+    --code-type: clamp(10.5px, .86vw, 17px);
+    --line-height: clamp(15px, 1.29vw, 27px);
+    --mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    background: #0d1729;
+}
+* { box-sizing: border-box; }
+html, body { width: 100%; height: 100%; margin: 0; overflow: hidden; }
+body { position: relative; font-family: var(--mono); }
+#scene { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+#tree-viewport { position: absolute; inset: 0 0 0 1%; pointer-events: none; }
+#greeting {
+    position: absolute;
+    inset: auto 4% 2.2%;
+    margin: 0;
+    text-align: center;
+    font: italic clamp(16px, 2.2vw, 29px)/1.15 "Baskerville", "Songti SC", Georgia, serif;
+    color: #f7dfad;
+    text-shadow: 0 2px 10px #050810;
+}
+#greeting:empty { display: none; }
+#code-panel {
+    position: absolute;
+    opacity: .75;
+    inset: 0 auto 0 0;
+    width: var(--code-width);
+    padding: clamp(11px, 2.8vh, 29px) 0 clamp(12px, 3.3vh, 36px) var(--code-left);
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    color: #c4c8d4;
+    /* Only the glyphs darken their immediate backdrop. Snow stays visible between lines. */
+    text-shadow: 0 1px 3px #050b19;
+}
+.code-header {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    margin: 0 0 clamp(7px,1.45vh,16px) 0;
+    flex: none;
+}
+.code-file {
+    color: #b0b6c2;
+    font: 500 clamp(10px, .85vw, 15px)/1.35 var(--mono);
+    letter-spacing: .025em;
+}
+#code-toggle {
+    display: grid;
+    place-content: center;
+    width: 24px;
+    height: 22px;
+    padding: 0;
+    border: 0;
+    border-radius: 3px;
+    background: transparent;
+    cursor: pointer;
+    color: #8f9baa;
+    opacity: .55;
+}
+#code-toggle:hover, #code-toggle:focus-visible { opacity: 1; color: #eee2c4; background: #a4bac416; }
+#code-toggle:focus-visible { outline: 1px solid #d2c28e; }
+#code-toggle::before {
+    content: "";
+    width: 6px;
+    height: 7px;
+    border-inline: 1.5px solid currentColor;
+}
+#code-toggle.is-paused::before {
+    width: 0;
+    height: 0;
+    margin-left: 2px;
+    border: 0;
+    border-top: 4px solid transparent;
+    border-bottom: 4px solid transparent;
+    border-left: 6px solid currentColor;
+}
+.code-view {
+    position: relative;
+    width: 100%;
+    flex: 1;
+    min-height: 0;
+    overflow: hidden;
+    -webkit-mask-image: linear-gradient(to bottom, transparent, #000 2.4%, #000 98%, #000e);
+    mask-image: linear-gradient(to bottom, transparent, #000 2.4%, #000 98%, #000e);
+}
+/* A single composited track; the complete second copy joins the first at its natural line spacing. */
+.code-lines { position: absolute; inset: 0 0 auto; will-change: transform; }
+.code-line {
+    min-height: var(--line-height);
+    display: grid;
+    grid-template-columns: 2.25ch minmax(0,1fr);
+    gap: clamp(5px,.63vw,12px);
+    align-items: start;
+    font: normal var(--code-type)/var(--line-height) var(--mono);
+    white-space: pre;
+}
+.line-no {
+    color: #8996a8;
+    opacity: .62;
+    font-size: .80em;
+    text-align: right;
+    user-select: none;
+    font-variant-numeric: tabular-nums;
+}
+.line-body { min-width: 0; color: #c6cbd3; white-space: pre-wrap; overflow-wrap: anywhere; }
+.t-comment { color: #98acaf; }
+.t-key { color: #c6b0cc; }
+.t-fn { color: #adcad7; }
+.t-string { color: #afc6a7; }
+.t-number { color: #d3bea0; }
+@media (max-aspect-ratio: 4/3) and (min-width: 601px) {
+    :root { --code-width: 31.5%; }
+    #tree-viewport { left: 13%; }
+}
+@media (max-height: 460px) and (orientation: landscape) {
+    :root { --code-type: 10px; --line-height: 15px; }
+    #code-panel { padding-top: 8px; padding-bottom: 8px; }
+    .code-header { margin-bottom: 4px; }
+}
+@media (max-width: 600px) and (orientation: portrait) {
+    :root { --mobile-panel: 29%; --code-type: 11px; --line-height: 16px; }
+    #tree-viewport { inset: 0 0 var(--mobile-panel); }
+    #code-panel {
+        inset: auto 0 0;
+        width: 100%;
+        height: var(--mobile-panel);
+        padding: 8px max(19px, env(safe-area-inset-right)) max(11px, env(safe-area-inset-bottom)) max(17px, env(safe-area-inset-left));
+        background: linear-gradient(to top, #091328ab, #09132819);
+    }
+    .code-header { margin-bottom: 3px; }
+    #greeting { bottom: 1.5%; }
+}
+
+#music-button {
+    position: absolute;
+    z-index: 3;
+    right: max(13px, env(safe-area-inset-right));
+    bottom: max(12px, env(safe-area-inset-bottom));
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 7px;
+    min-height: 34px;
+    padding: 5px 10px;
+    border: 1px solid #bccce438;
+    border-radius: 16px;
+    background: #101b32d9;
+    color: #d4dbea;
+    font: 500 12px/1.2 system-ui, sans-serif;
+    cursor: pointer;
+}
+#music-button:focus-visible { outline: 2px solid #f2d396; outline-offset: 3px; }
+#music-button:hover { background: #1a2944; }
+.music-indicator { display: inline-grid; place-items: center; width: 9px; height: 12px; }
+.music-indicator::after {
+    content: ""; width: 0; height: 0;
+    border-block: 5px solid transparent; border-left: 7px solid currentColor;
+}
+#music-button[aria-pressed="true"] .music-indicator::after {
+    width: 3px; height: 10px; border: 0; border-inline: 2px solid currentColor;
+}
 </style>
 </head>
 <body>
-<div class="tree" id="tree">
-  <div class="star">★</div>
-  <div class="tier t1"></div>
-  <div class="tier t2"></div>
-  <div class="tier t3"></div>
-  <div class="trunk"></div>
-</div>
+<canvas id="scene" role="img" aria-label="冬夜里旋转的圣诞树与飘雪"></canvas>
+<div id="tree-viewport"><p id="greeting"></p></div>
+<aside id="code-panel" lang="en" aria-label="Python source code">
+    <div class="code-header">
+        <span class="code-file">Python 3</span>
+        <button id="code-toggle" type="button" aria-label="Pause scrolling" title="Pause scrolling"></button>
+    </div>
+    <div class="code-view" aria-live="off"><div class="code-lines"></div></div>
+</aside>
+<!--__OPTIONAL_MUSIC__-->
 <script>
-const tree=document.getElementById('tree');
-const colors=['#ff3b30','#ffd60a','#4dabf7','#ff9f1c','#f783ac','#b197fc'];
-
-for(let i=0;i<30;i++){
-  const d=document.createElement('div');
-  d.className='light';
-  d.style.left=8+Math.random()*84+'%';
-  d.style.top=10+Math.random()*78+'%';
-  d.style.background=colors[i%colors.length];
-  d.style.boxShadow='0 0 10px '+d.style.background;
-  d.style.animationDelay=Math.random()*2+'s';
-  tree.appendChild(d);
+function getSceneViewport() {
+    const rect = document.getElementById("tree-viewport").getBoundingClientRect();
+    return {left: rect.left, top: rect.top, width: rect.width, height: rect.height};
 }
 
-for(let i=0;i<60;i++){
-  const s=document.createElement('div');
-  s.className='snow';
-  const size=2+Math.random()*4;
-  s.style.width=s.style.height=size+'px';
-  s.style.left=Math.random()*100+'vw';
-  s.style.opacity=0.3+Math.random()*0.7;
-  s.style.animationDuration=4+Math.random()*6+'s';
-  s.style.animationDelay=-Math.random()*10+'s';
-  document.body.appendChild(s);
+function startCodeDisplay(source, firstLineNumber = 1, pixelsPerSecond = 60) {
+    const panel = document.getElementById("code-panel");
+    const view = panel.querySelector(".code-view");
+    const lines = panel.querySelector(".code-lines");
+    const button = document.getElementById("code-toggle");
+    const keywords = new Set("and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return True try while with yield".split(" "));
+    const tokenPattern = /#[^\n]*|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\b(?:0[xX][\dA-Fa-f]+|\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?\b|[A-Za-z_]\w*/g;
+    const text = String(source || "").replace(/\r\n?/g, "\n").replace(/\n$/, "");
+    if (!text.trim()) {
+        panel.hidden = true;
+        panel.style.display = "none";
+        return () => {};
+    }
+    const code = text.split("\n").map(line => line.replace(/\t/g, "    "));
+    panel.hidden = false;
+    panel.style.removeProperty("display");
+
+    function addTokens(ink, line) {
+        let written = 0;
+        for (const match of line.matchAll(tokenPattern)) {
+            const word = match[0];
+            let type = "";
+            if (word[0] === "#") type = "comment";
+            else if (word[0] === '"' || word[0] === "'") type = "string";
+            else if (/^[\d.]/.test(word)) type = "number";
+            else if (keywords.has(word)) type = "key";
+            else if (/^\s*\(/.test(line.slice(match.index + word.length))) type = "fn";
+            if (!type) continue;
+            if (written < match.index) ink.append(document.createTextNode(line.slice(written, match.index)));
+            const token = document.createElement("span");
+            token.className = "t-" + type;
+            token.textContent = word;
+            ink.append(token);
+            written = match.index + word.length;
+        }
+        ink.append(document.createTextNode(line.slice(written)));
+    }
+
+    const cycle = document.createElement("div");
+    cycle.className = "code-cycle";
+    for (const [index, text] of code.entries()) {
+        const row = document.createElement("div");
+        row.className = "code-line";
+        const number = document.createElement("span");
+        number.className = "line-no";
+        number.setAttribute("aria-hidden", "true");
+        number.textContent = firstLineNumber + index;
+        const body = document.createElement("span");
+        body.className = "line-body";
+        addTokens(body, text);
+        row.append(number, body);
+        cycle.append(row);
+    }
+    lines.replaceChildren(cycle);
+
+    const speed = Number.isFinite(pixelsPerSecond) && pixelsPerSecond > 0 ? pixelsPerSecond : 50;
+    let paused = false;
+    let offset = 0;
+    let paintedOffset = -1;
+    let loopHeight = 0;
+    let lastTick;
+    let needsMeasure = true;
+    let nextMeasure = 0;
+
+    function markForMeasure() {
+        needsMeasure = true;
+        nextMeasure = 0;
+    }
+    function fitLoop() {
+        const height = view.clientHeight;
+        const newHeight = cycle.getBoundingClientRect().height;
+        if (!height || !newHeight) return false;
+        if (loopHeight) offset = offset / loopHeight * newHeight;
+        loopHeight = newHeight;
+        const copies = 1 + Math.ceil(height / loopHeight);
+        while (lines.children.length < copies) {
+            const copy = cycle.cloneNode(true);
+            copy.setAttribute("aria-hidden", "true");
+            lines.append(copy);
+        }
+        while (lines.children.length > copies) lines.lastElementChild.remove();
+        return true;
+    }
+    if ("ResizeObserver" in window) {
+        const observer = new ResizeObserver(markForMeasure);
+        observer.observe(view);
+        observer.observe(cycle);
+    } else {
+        window.addEventListener("resize", markForMeasure);
+    }
+
+    button.addEventListener("click", () => {
+        paused = !paused;
+        lastTick = undefined;
+        const label = paused ? "Resume scrolling" : "Pause scrolling";
+        button.classList.toggle("is-paused", paused);
+        button.title = label;
+        button.setAttribute("aria-label", label);
+    });
+    return function tickCodeScroll(now) {
+        const elapsed = lastTick === undefined ? 0 : now - lastTick;
+        lastTick = now;
+        if (needsMeasure && now >= nextMeasure) {
+            needsMeasure = !fitLoop();
+            nextMeasure = now + 200;
+        }
+        if (!loopHeight) return;
+        // Ignore long gaps while the window is asleep. On screen, the source
+        // travels at the configured speed on the same clock as the tree.
+        if (!paused && elapsed > 0 && elapsed < 1000) {
+            offset = (offset + speed * elapsed / 1000) % loopHeight;
+        }
+        if (offset !== paintedOffset) {
+            lines.style.transform = "translate3d(0," + (-offset) + "px,0)";
+            paintedOffset = offset;
+        }
+    };
 }
+</script>
+<script>
+function startWinterScene(canvas, settings = {}) {
+  const gl=canvas.getContext('webgl',{alpha:false,antialias:true,depth:true,powerPreference:'high-performance'});
+  if(!gl) throw new Error('此浏览器无法启用 WebGL 图形加速。');
+  const TAU=2*Math.PI, groups={sky:[],shade:[],pine:[],frost:[],pearls:[],glow:[],fairy:[],star:[],snow:[],driftingSnow:[]};
+  const clamp=(n,a=0,b=1)=>Math.min(b,Math.max(a,n));
+  const smooth=(a,b,n)=>{const u=clamp((n-a)/(b-a));return u*u*(3-2*u);};
+  function rng(seed) {
+    let value=seed>>>0;
+    return ()=>{value=(Math.imul(value,1664525)+1013904223)>>>0;return value/4294967296;};
+  }
+  const rand=rng(1219), jitter=(g,n)=>(g()+g()+g()-1.5)*n;
+  const color=(s,d)=>(/^#[\da-f]{6}$/i.test(s)?s:d).slice(1).match(/../g).map(c=>parseInt(c,16)/255);
+  function dot(batch,x,y,z,type,size,tone,phase) { batch.push(x,y,z,type,size,tone,phase); }
+  const profile=settings.crownProfile || [[0,.012],[.12,.073],[.26,.15],[.43,.25],[.58,.37],[.74,.48],[.83,.52],[.93,.46],[1,.29]];
+  function radiusAt(depth) {
+    const u=clamp(depth);
+    let i=1;while(i<profile.length-1 && profile[i][0]<u) ++i;
+    const [u0,r0]=profile[i-1],[u1,r1]=profile[i];
+    return r0+(r1-r0)*smooth(u0,u1,u);
+  }
+  const shoots=settings.shoots || Array.from({length:165},(_,i)=>{
+    const depth=.01+.98*Math.pow((i+.5)/165,.75), a=i*2.39996+jitter(rand,.45), r=radiusAt(depth);
+    return {x:.025*Math.sin(depth*7),y:1.54-1.37*depth+jitter(rand,.019),z:jitter(rand,.025),
+      angle:a,length:r*(.81+.40*rand()+.075*Math.cos(2*a-depth*9)),width:Math.max(.007,r*(.15+.17*rand())),
+      lift:-.015+.098*rand(),curl:jitter(rand,.66),tint:rand(),seed:i*437+5};
+  });
+  const lightPath=settings.lightPath || Array.from({length:560},(_,i)=>{
+    const u=i/559;return [u,.46+TAU*3.15*u+.38*Math.sin(14*u),TAU*rand()];
+  });
+  const pathBins=Array.from({length:768},(_,i)=>{
+    const u=i/767;
+    let lo=0,hi=lightPath.length-1;
+    while(hi-lo>1){const m=(hi+lo)>>1;if(lightPath[m][0]>u)hi=m;else lo=m;}
+    const a=lightPath[lo],b=lightPath[hi],f=clamp((u-a[0])/Math.max(.0001,b[0]-a[0]));
+    const center=a[1]+Math.atan2(Math.sin(b[1]-a[1]),Math.cos(b[1]-a[1]))*f;
+    return [Math.cos(center),Math.sin(center),a[2]];
+  });
+  // Pearls use the coordinates of actual needles. Where the foliage parts, the light breaks.
+  function frostAndLight(x,y,z,tone,tip,g,phase) {
+    const u=clamp((1.55-y)/1.385), r=Math.hypot(x,z), canopy=radiusAt(u);
+    const outer=clamp((r/Math.max(.025,canopy)-.40)/.51);
+    const light=pathBins[Math.round(u*767)];
+    const agreement=(x*light[0]+z*light[1])/Math.max(.014,r);
+    const pocket=.5+.5*Math.cos(33*u+1.38*Math.sin(17*u)+2.5*x);
+    const threshold=.961-.145*pocket;
+    const stream=clamp((agreement-threshold)/(1-threshold)) * outer * (.40+.60*pocket);
+    const strength=clamp(.15+.53*tone+.32*tip+.18*g());
+    if(g()<(.012+.26*tip*tip)*(.24+.76*tone)*(.33+.67*outer)) {
+      dot(groups.frost,x,y,z,3,.77+2.35*strength*g(),strength,TAU*g());
+      if(g()<.053*strength) dot(groups.glow,x,y,z,6,5.5+9*g(),strength,0.10);
+    }
+    if(stream>.012 && g()<.43*Math.pow(stream,.80)) {
+      const lit=clamp(.26+.47*stream+.32*g());
+      dot(groups.pearls,x,y,z,4,1.05+2.84*g()*lit,lit,phase+jitter(g,1.0));
+      if(g()<.085+.18*stream) dot(groups.glow,x,y,z,6,4.5+10.6*g(),lit, .34+.53*g());
+      if(g()<.033+.02*stream) dot(groups.pearls,x,y,z,5,2.6+4.0*g(),lit,TAU*g());
+    }
+  }
+  const baubleSites=[];
+  // Each lamp belongs to a real plume. The second random stream leaves the pine unchanged.
+  const lampDensity=clamp(Number.isFinite(settings.lightDensity)?settings.lightDensity:1,0,2.5);
+  const occupied=[];
+  function lightBough(sites,level,g) {
+    const want=lampDensity*(1.05+1.48*Math.sqrt(level))*(.79+.44*g());
+    let left=Math.floor(want)+(g()<want%1 ? 1 : 0);
+    for(const site of sites.sort((a,b)=>b.priority-a.priority)) {
+      if(left<=0) break;
+      const {x,y,z}=site;
+      const separation=.027+.066*Math.sqrt(level);
+      if(occupied.some(q=>(x-q[0])**2+(y-q[1])**2+(z-q[2])**2<separation*separation)) continue;
+      occupied.push([x,y,z]); --left;
+      const phase=TAU*g(), warmth=g(), intensity=g();
+      const signature=intensity>.87, medium=intensity>.37;
+      const width=signature ? 17.0+5.5*g() : medium ? 10.5+4.15*g() : 7.5+3.6*g();
+      dot(groups.fairy,x,y+.002,z,15,width,warmth,phase);
+      if(medium) dot(groups.fairy,x,y+.002,z,16,width*(signature ? 1.75 : 1.36),warmth,phase);
+      if(signature && g()<.65) dot(groups.fairy,x,y+.002,z,17,width*.76,warmth,phase);
+      // Silver and champagne reflections break along the nearest needles rather than filling a disk.
+      let echoes=signature ? 6 : medium ? 3 : 1;
+      for(const q of sites) {
+        const ds=(x-q.x)**2+(y-q.y)**2+(z-q.z)**2;
+        if(ds<.000012 || ds>.0025 || g()>.39) continue;
+        dot(groups.fairy,q.x,q.y+.002,q.z,18,.93+2.65*g(),warmth,phase+.28*g());
+        if(--echoes===0) break;
+      }
+    }
+  }
+  const branchStars = new Map((settings.branchStars || []).map(
+    ([seed, size, warmth, phase]) => [seed, {size, warmth, phase}]
+  ));
+  for(const shoot of shoots) {
+    // The youngest three shoots are part of the upright terminal whorls below.
+    if (shoot.y > 1.47) continue;
+    const g=rng(shoot.seed || Math.floor(rand()*4294967296));
+    const lampRng=rng((shoot.seed||375487)^0x7e49a2), sites=[];
+    const phase=TAU*g(), r=shoot.length, w=shoot.width, u=clamp((1.54-shoot.y)/1.37);
+    const hue=clamp(shoot.tint), airy=.76+.46*g();
+    // A shoot sways in three dimensions. Its plumes are made of curved grain clusters only.
+    function stem(t) {
+      const a=shoot.angle+shoot.curl*(t*t-.13*t)+.063*Math.sin(phase+3.2*t);
+      const d=r*t;
+      const y=shoot.y+shoot.lift*t-(.022+.10*r)*Math.sin(3.28*t)+
+              .031*r*Math.sin(7*t+phase)*t;
+      return [shoot.x+d*Math.cos(a),y,shoot.z+d*Math.sin(a),Math.cos(a),Math.sin(a)];
+    }
+    const count=Math.round((19+22*Math.sqrt(Math.max(0,r)))*airy);
+    for(let j=0;j<count;++j) {
+      const q=(j+g())/count;
+      const s=.07+.91*Math.pow(q,.80), origin=stem(s);
+      const dirX=origin[3],dirZ=origin[4];
+      const p=phase+j*2.39996+jitter(g,.36), shape=.24+.79*Math.sin(Math.PI*Math.pow(s,.84));
+      const side=Math.cos(p)*w*shape*(.52+.85*g());
+      const rise=w*shape*(.23+.35*Math.sin(p)+.38*g());
+      const forward=w*shape*(.39+.95*g())+.010;
+      const twist=jitter(g,.72), crown=.42+.57*s+.10*Math.sin(p);
+      const sunlight=clamp(.16+.44*hue+.24*s+.18*Math.cos(2.5*p+phase)+jitter(g,.12));
+      const stretch=.75+.66*g();
+      const center=(t)=>{
+        const arch=Math.sin(Math.PI*t), outward=forward*t+.11*forward*arch;
+        const cross=side*t+.23*w*twist*arch;
+        return [origin[0]+dirX*outward-dirZ*cross,origin[1]+rise*t+.17*w*arch+
+                 w*.10*twist*t*t,origin[2]+dirZ*outward+dirX*cross];
+      };
+      // Intermediate puffs make the curved plumes read as a continuous haze at normal scale.
+      if(j%2===0) {
+        const p=center(.5+.33*g());
+        dot(groups.shade,...p,0,(4+15*r)*(1+.83*g()),sunlight,phase);
+      }
+      const sections=6+Math.floor(4*u+3*g());
+      for(let k=0;k<sections;++k) {
+        const t=(k+g())/sections;
+        const site=center(t), local=(.005+.031*w+.013*r)*(1.12-.57*t)*stretch;
+        const spreadSide=(g()<.5?-1:1), fan=spreadSide*(.42+.70*g());
+        const curl=phase+p+3.6*t;
+        // A fine spray bends away from this site. Its points are individually spaced,
+        // with occasional outlying grains, not line segments or a filled leaf.
+        const grains=3+Math.floor(g()*4);
+        for(let n=0;n<grains;++n) {
+          const f=(n+g())/grains, lift=local*f*(.30+.74*Math.cos(curl+.9*f));
+          const d=local*f*(.19+1.13*g()), lateral=local*f*(fan+.43*Math.sin(curl+f));
+          const noise=(.0010+.0017*r)*(.5+f);
+          const x=site[0]+dirX*d-dirZ*lateral+jitter(g,noise);
+          const y=site[1]+lift+jitter(g,noise);
+          const z=site[2]+dirZ*d+dirX*lateral+jitter(g,noise);
+          const light=clamp(.07+.48*sunlight+.21*t+.16*f+.10*g());
+          const grain=.63+1.53*Math.pow(g(),1.37);
+          dot(groups.pine,x,y,z,1,grain,light,phase);
+          frostAndLight(x,y,z,light,clamp(crown*(.31+.69*t)*(.57+.43*f)),g,phase);
+          if(n===grains-1 && k%3===0 && t>.30 && s>.32 && lampRng()<.54) {
+            const w=.16+.60*s+.18*t+.18*u;
+            sites.push({x,y,z,priority:Math.pow(lampRng(),1/(w*w))});
+          }
+        }
+      }
+      // Loose grains flee the tip in its natural direction, making the silhouette feathery.
+      const tip=center(1);
+      if(s>.67 && tip[1]>.265 && tip[1]<1.44) baubleSites.push(tip);
+      for(let i=0;i<5;++i) {
+        const f=(i+.3*g())/5;
+        const d=(.004+.017*r)*f*(.6+g());
+        const x=tip[0]+dirX*d-dirZ*jitter(g,d*.85), y=tip[1]+d*(.12+.72*g());
+        const z=tip[2]+dirZ*d+dirX*jitter(g,d*.85);
+        dot(groups.pine,x,y,z,1,.53+1.18*g(),sunlight+.075,phase);
+      }
+    }
+    // Every few shoots finish with a stray, very fine, slightly upturned ribbon of needles.
+    if(g()<.47) {
+      let n=8+Math.floor(r*27);
+      for(let i=0;i<n;++i) {
+        const f=i/n, p=stem(.8+.3*f);
+        dot(groups.pine,p[0]+jitter(g,.003),p[1]+f*f*.024+jitter(g,.004),
+            p[2]+jitter(g,.003),1,.61+.99*g(),.42+.45*f,phase);
+      }
+    }
+    const glint = branchStars.get(shoot.seed);
+    if (glint && sites.length) {
+      // Anchor the spark to a real needle tip and use the same rotation as the branch.
+      const tip = sites.reduce((outer, p) =>
+        p.x * p.x + p.z * p.z > outer.x * outer.x + outer.z * outer.z ? p : outer
+      );
+      const push = 1.0 + .005 / Math.max(.03, Math.hypot(tip.x, tip.z));
+      dot(groups.fairy, tip.x * push, tip.y + .002, tip.z * push,
+          27, glint.size, glint.warmth, glint.phase);
+    }
+    lightBough(sites,u,lampRng);
+  }
+  // A straight terminal shoot passes into the ornament sleeve. Successive
+  // whorls grow shorter toward it; their small, unequal side twigs fan upward.
+  const leaderTop=1.595, leaderBase=1.285, leaderRng=rng(36173);
+  const whorls=[1.287,1.331,1.371,1.412,1.447,1.477,1.504,1.528,1.548,1.562];
+  const tips=[];
+  for(const [level,base] of whorls.entries()) {
+    const taper=(leaderTop-base)/(leaderTop-leaderBase);
+    const arms=level<5?5:level<8?4:3;
+    for(let arm=0;arm<arms;++arm) {
+      const heading=2.398*level+TAU*arm/arms+(leaderRng()-.5)*.35;
+      const length=(.0018+.103*Math.pow(taper,1.04))*(.76+.41*leaderRng());
+      const origin=base+(leaderRng()-.5)*(.008+.023*taper);
+      const pitch=.37+.44*leaderRng();
+      const bend=(leaderRng()-.5)*.4, stations=3+Math.round(72*length);
+      for(let j=0;j<stations;++j) {
+        const t=(j+.28+.41*leaderRng())/stations;
+        const angle=heading+bend*t, dx=Math.cos(angle), dz=Math.sin(angle);
+        const x=length*t*dx, z=length*t*dz;
+        const y=origin+length*(pitch*t-.21*Math.sin(Math.PI*t));
+        for(const side of [-1,1]) {
+          const span=(.0013+.215*length)*(.84-.46*t)*(.80+.36*leaderRng());
+          tips.push({x,y,z,dx,dz,side,span,shade:.30+.26*t+.20*leaderRng()});
+        }
+      }
+    }
+  }
+  // The newest growth is a continuous spray of young needles, interleaved
+  // with the longer side shoots. Their attachment heights and pitches vary
+  // around the stem, so the crown stays feathery as the tree rotates.
+  for(let bud=0;bud<92;++bud) {
+    const t=(bud+.20+.58*leaderRng())/92;
+    const y0=1.300+.275*t, taper=1-t;
+    const azimuth=bud*2.39996+.83*(leaderRng()-.5);
+    const reach=(.0021+.043*Math.pow(taper,.78))*(.73+.47*leaderRng());
+    const sweep=.63+.79*leaderRng(), warm=leaderRng();
+    for(let spray=0;spray<5;++spray) {
+      const a=azimuth+(spray-2)*(.20+.17*leaderRng())+.14*(leaderRng()-.5);
+      const dx=Math.cos(a), dz=Math.sin(a), r=reach*(.64+.43*leaderRng());
+      const rise=r*sweep*(.80+.38*leaderRng());
+      const offset=(leaderRng()-.5)*(.004+.009*taper);
+      const flex=(leaderRng()-.5)*.31, n=5+Math.round(95*r);
+      for(let k=0;k<n;++k) {
+        const f=(k+leaderRng())/n, arch=Math.sin(Math.PI*f);
+        const d=r*(.05+.95*f), side=r*flex*arch;
+        const x=d*dx-side*dz, z=d*dz+side*dx;
+        const y=y0+offset+rise*(.66*f+.34*f*f)-.16*r*arch;
+        const tone=.25+.17*warm+.19*f+.19*leaderRng();
+        dot(groups.pine,x,y,z,1,.67+1.27*leaderRng(),tone,TAU*leaderRng());
+        if(k===n-1 && leaderRng()<.10) {
+          dot(groups.frost,x,y,z,3,.71+.76*leaderRng(),.55+.29*warm,TAU*leaderRng());
+        }
+      }
+    }
+  }
+  const stemGrains=450, needleGrains=1800-stemGrains;
+  for(let i=0;i<1800;++i) {
+    // The independent whorl seed and the established grain count keep the
+    // downstream trunk, distant snow and ground distributions unchanged.
+    const along=rand(), spread=rand(), size=rand(), tint=rand(), phase=TAU*rand();
+    let x,y,z,shade;
+    if(i<stemGrains) {
+      const t=(i+along)/stemGrains;
+      y=leaderBase+(leaderTop-leaderBase)*t;
+      const radius=(.0011+.0062*(1-t))*Math.sqrt(spread);
+      x=radius*Math.cos(phase);
+      z=radius*Math.sin(phase);
+      shade=.16+.22*tint+.08*t;
+    } else {
+      const n=i-stemGrains, index=n%tips.length, twig=tips[index];
+      const samples=1+Math.floor((needleGrains-1-index)/tips.length);
+      const f=(Math.floor(n/tips.length)+along)/samples;
+      const forward=twig.span*f*(.77+.26*spread);
+      const lateral=twig.span*f*twig.side*(.72+.22*spread);
+      x=twig.x+twig.dx*forward-twig.dz*lateral;
+      z=twig.z+twig.dz*forward+twig.dx*lateral;
+      y=twig.y+twig.span*(f*(.36+.30*spread)+.19*Math.sin(Math.PI*f));
+      shade=twig.shade+.18*f+.12*tint;
+    }
+    dot(groups.pine,x,y,z,1,.68+1.27*size,shade,phase);
+    if(i%13===0) dot(groups.frost,x,y,z,3,.83+.97*rand(),.53+.30*rand(),TAU*rand());
+  }
+  // A short, dark, uneven stem, sparkling snow at its feet.
+  for(let i=0;i<780;++i) {
+    const y=.049+.138*rand(), a=TAU*rand(), r=1.28*(.022+.015*Math.exp(-28*(y-.05)))*Math.sqrt(rand());
+    dot(groups.shade,r*Math.cos(a),y,r*Math.sin(a),7,1.6+2.8*rand(),.25+.47*rand(),a);
+  }
+  for(let j=0;j<11;++j) {
+    const a=TAU*rand(),y=.157+.071*rand(),reach=.042+.064*rand();
+    for(let i=0;i<48;++i) {
+      const f=rand(),d=.010+f*reach,heading=a+jitter(rand,.18+.22*f);
+      dot(groups.pine,d*Math.cos(heading),y+.016*f+jitter(rand,.009+.005*f),
+          d*Math.sin(heading),1,.95+1.63*rand(),.18+.30*f+.20*rand(),a);
+    }
+  }
+  const shape=settings.starPoints || Array.from({length:10},(_,i)=>{
+    const a=Math.PI*.5+i*Math.PI*.2, r=i%2?.42:1; return [r*Math.cos(a),r*Math.sin(a)];
+  });
+  const topY=1.635;
+  // A shallow brass pressing: the reverse follows the back of the five raised folds.
+  // Its ten perimeter points also set the cross sections of the back and the rim.
+  const contour=shape.map(([x,y])=>[x,y]);
+  const signedArea=contour.reduce((a,p,i)=>{
+    const q=contour[(i+1)%contour.length];return a+p[0]*q[1]-p[1]*q[0];
+  },0);
+  const winding=signedArea>=0?1:-1;
+  const rim=contour.map(([x,y],i)=>{
+    const tip=i%2===0, span=tip?.014:.020, inset=tip?.963:.949;
+    return {front:[x,y,span],back:[x,y,-span],
+      lip:[x*inset,y*inset,tip?.037:.058],
+      backLip:[x*inset,y*inset,tip?.001:.014]};
+  });
+  function goldFacet(a,b,c,outward,material) {
+    const ab=b.map((x,k)=>x-a[k]),ac=c.map((x,k)=>x-a[k]);
+    let nx=ab[1]*ac[2]-ab[2]*ac[1],ny=ab[2]*ac[0]-ab[0]*ac[2],nz=ab[0]*ac[1]-ab[1]*ac[0];
+    const scale=material/Math.max(.000001,Math.hypot(nx,ny,nz));
+    if(nx*outward[0]+ny*outward[1]+nz*outward[2]<0) {
+      [b,c]=[c,b];nx=-nx;ny=-ny;nz=-nz;
+    }
+    for(const p of [a,b,c]) dot(groups.star,p[0],p[1],p[2],8,nx*scale,ny*scale,nz*scale);
+  }
+  const crown=[.006,-.008,.216],reverse=[.006,-.008,.159],up=[0,0,1],down=[0,0,-1];
+  for(let i=0;i<rim.length;i++) {
+    const a=rim[i],b=rim[(i+1)%rim.length];
+    const side=[winding*(b.front[1]-a.front[1]),winding*(a.front[0]-b.front[0]),0];
+    goldFacet(crown,a.lip,b.lip,up,1);
+    goldFacet(a.lip,a.front,b.front,up,1.2);goldFacet(a.lip,b.front,b.lip,up,1.2);
+    goldFacet(a.front,a.back,b.back,side,1.4);goldFacet(a.front,b.back,b.front,side,1.4);
+    goldFacet(a.backLip,a.back,b.back,down,1.2);goldFacet(a.backLip,b.back,b.backLip,down,1.2);
+    goldFacet(reverse,a.backLip,b.backLip,down,.96);
+  }
+  // The little rolled socket is part of the ornament and reaches into the upright shoot.
+  const ferrule=[[-.38,.070],[-.45,.077],[-.51,.078],[-.57,.067],[-.67,.059],[-.78,.036],[-.83,.023]];
+  for(let i=0;i<12;++i) {
+    const a=TAU*i/12,b=TAU*(i+1)/12;
+    for(let j=1;j<ferrule.length;++j) {
+      const [yt,rt]=ferrule[j-1],[yb,rb]=ferrule[j];
+      const on=(angle,r,y)=>[Math.cos(angle)*r,y,Math.sin(angle)*r];
+      const A=on(a,rt,yt),B=on(b,rt,yt),C=on(b,rb,yb),D=on(a,rb,yb);
+      const normal=[Math.cos((a+b)*.5),0,Math.sin((a+b)*.5)];
+      goldFacet(A,B,C,normal,1.61);goldFacet(A,C,D,normal,1.61);
+    }
+  }
+  // Small, overlapping halos follow the arms in 3D and fade to zero behind their real edges.
+  dot(groups.glow,0,topY,0,9,116,1,0);
+  for(let i=0;i<contour.length;i+=2) {
+    const [x,y]=contour[i];
+    for(const t of [.52,.77,.95]) {
+      const size=t>.8?12:17, power=t>.8?.134:.118;
+      dot(groups.glow,x*t,y*t,.20*(1-t)+.021,19,size,power,i);
+      dot(groups.glow,x*t,y*t,.15*(1-t)-.018,19,size,power,i+20);
+    }
+  }
+  for(let i=0;i<250;++i) dot(groups.sky,rand(),rand(),0,10,.59+1.55*rand(),rand(),TAU*rand());
+  // A few distant pinlights sit well away from the canopy, with air between them.
+  const distantRand=rng(0x28b9d4);
+  for(let i=0;i<12;++i) {
+    const side=i%2===0 ? -1 : 1;
+    const out=.48+.46*distantRand();
+    const height=((Math.floor(i/2)+.12+.72*distantRand())/6)**1.4;
+    dot(groups.sky,side*out,height,0,29,4.1+2.7*distantRand(),distantRand(),TAU*distantRand());
+  }
+  // Snow grains lie on a shallow, round snowfield centered on the trunk.
+  // Broken patches of denser powder make its motion visible as it turns.
+  const groundRand=rng(0x563da1);
+  const snowPatches=[
+    [.54, 1.79,.24,.18],[.83,-.56,.28,.15],[.76,-2.46,.41,.21],
+    [1.03, .51,.21,.16],[.39, 2.91,.35,.20]
+  ];
+  const crystalRand=rng(0x71ce381);
+  function groundGrain(radius,angle,type,size,tone,phase) {
+    // Leave small breaks in the inner dust so isolated snow crystals can catch the light.
+    if(type===13 && crystalRand()<.52) return;
+    const rise=.041+.017*Math.exp(-2.*radius*radius)-.0018*Math.min(4,radius*radius);
+    dot(groups.sky,radius*Math.cos(angle),rise,radius*Math.sin(angle),type,size,tone,phase);
+  }
+  const extraCrystalRand=rng(0x365e5f17);
+  for(let i=0;i<10800;++i) {
+    const extra=i>=7200, sampleGrain=extra ? extraCrystalRand : rand;
+    const d=sampleGrain(),tone=sampleGrain(),azimuth=sampleGrain(),bokeh=i%13===0;
+    const size=bokeh?2.30+6.10*sampleGrain():.65+2.7*sampleGrain(),phase=TAU*sampleGrain();
+    const sample=groundRand();
+    let radius,angle=TAU*azimuth;
+    if(sample<.060) {
+      const [r,a,width,length]=snowPatches[Math.floor(groundRand()*snowPatches.length)];
+      radius=r+width*(groundRand()+groundRand()-1);
+      angle=a+length*4.*(groundRand()+groundRand()-1);
+    } else if(sample<(extra?.242:.218)) {
+      radius=(1.25+.30*groundRand())*Math.sqrt(d);
+    } else if(sample<(extra?.620:.56)) {
+      radius=(3.72+.48*groundRand())*Math.sqrt(d);
+    } else {
+      radius=1.76+(5.65+1.10*groundRand())*Math.sqrt(d);
+    }
+    const lit=extra && radius<3.50 && extraCrystalRand()<.058;
+    groundGrain(radius,angle,bokeh?12:11,size+(lit?.45:0),
+                lit?.94+.06*tone:tone,lit?.68*TAU+.32*phase:phase);
+  }
+  for(let i=0;i<1800;++i) {
+    const sampleGrain=i<1200 ? rand : extraCrystalRand;
+    const angle=TAU*sampleGrain(),radius=.055+1.24*Math.sqrt(sampleGrain());
+    groundGrain(radius,angle,13,.85+3.7*sampleGrain(),sampleGrain(),TAU*sampleGrain());
+  }
+  for(let i=0;i<168;++i) {
+    const nearTree=i%4===1;
+    const x=rand(), y=rand(), depth=rand(), crystal=rand(), tone=rand(), phase=TAU*rand();
+    // More small crystals in the distance, with a few soft foreground flakes.
+    // Crystal variation keeps neighboring flakes at similar depths from matching.
+    const apparentDepth=.84*depth+.16*crystal;
+    const diameter=1.05+1.38*crystal+2.45*smooth(.42,.83,apparentDepth)
+                   +3.58*smooth(.78,.995,apparentDepth);
+    dot(nearTree ? groups.driftingSnow : groups.snow,x,y,depth,nearTree ? 28 : 14,
+        diameter,tone,phase);
+  }
+
+  const screenVertex=`attribute vec2 aPoint; varying vec2 vUV;
+    void main(){vUV=.5+.5*aPoint;gl_Position=vec4(aPoint,0.,1.);}`;
+  const screenFragment=`
+    precision highp float; varying vec2 vUV;
+    uniform vec2 uScreen,uBase,uGroundTurn;uniform float uUnit;
+    uniform vec3 uSkyTop,uHorizon,uGround;
+    void main(){
+      vec2 px=vUV*uScreen, p=(px-uBase)/uUnit;
+      float skyAxis=mix(.5,uBase.x/uScreen.x,.36);
+      float side=(vUV.x-skyAxis)/max(skyAxis,1.-skyAxis);
+      float line=uBase.y+.60*uUnit+uScreen.y*(.008-.030*side*side);
+      float h=(px.y-line)/uScreen.y;
+      float haze=exp(-2.5*side*side);
+      float heightAbove=max(0.,h);
+      float zenith=1.-exp(-4.4*heightAbove);
+      vec3 sky=mix(uHorizon,uSkyTop,zenith);
+      sky+=vec3(.010,.013,.031)*haze*exp(-15.*(h-.065)*(h-.065));
+      sky*=1.-.12*side*side;
+      vec3 ground=mix(uGround*.67,uGround*1.08+vec3(.013,.004,.029),
+                      smoothstep(0.,1.,-h*uScreen.y/max(1.,line)));
+      float air=.5+.5*h/sqrt(h*h+.00165);
+      vec3 col=mix(ground,sky,air);
+      // Reflected winter light follows the soft surface of the turning snow.
+      vec2 plane=vec2(p.x,(.051-p.y)/.175);
+      vec2 resting=vec2(dot(plane,uGroundTurn),dot(plane,vec2(-uGroundTurn.y,uGroundTurn.x)));
+      vec2 snowDrift=resting+vec2(.052*sin(5.1*resting.y+.8),.095*sin(4.0*resting.x-.4));
+      vec2 broad=(snowDrift-vec2(-.085,.095))*vec2(1.57,1.60);
+      vec2 left=(snowDrift-vec2(-.38,-.10))*vec2(3.25,2.06);
+      vec2 right=(snowDrift-vec2(.34,.22))*vec2(2.9,2.72);
+      vec2 inner=(resting-vec2(.021,.14))*vec2(3.5,3.20);
+      col+=vec3(.110,.136,.193)*exp(-dot(broad,broad))
+          +vec3(.047,.042,.072)*exp(-dot(left,left))
+          +vec3(.043,.058,.079)*exp(-dot(right,right))
+          +vec3(.073,.066,.068)*exp(-dot(inner,inner));
+      col+=vec3(.006,.009,.020)*haze*exp(-115.*(h-.035)*(h-.035));
+      vec2 castOffset=(p-vec2(.022,.050))*vec2(6.8,40.);
+      vec2 contact=(p-vec2(.001,.046))*vec2(15.,99.);
+      col*=(1.-.30*exp(-dot(castOffset,castOffset)))*(1.-.69*exp(-dot(contact,contact)));
+      col*=1.-.16*smoothstep(.42,.88,length((vUV-.5)*vec2(1.06,.84)));
+      float noise=fract(52.9829189*fract(dot(gl_FragCoord.xy,vec2(.06711056,.00583715))));
+      gl_FragColor=vec4(col+(noise-.5)/255.,1.);
+    }`;
+  const vertex=`
+    precision highp float;
+    attribute vec3 aPos;attribute vec4 aInfo;
+    uniform vec2 uScreen,uBase,uRotate;uniform float uUnit,uDpr,uTime,uSnow,uTurnRate;
+    uniform vec3 uTree,uLight;
+    varying lowp vec4 vColor;varying mediump float vType;
+    varying mediump vec4 vMetalPoint;
+    varying mediump vec3 vMetalNormal;
+    void main(){
+      float type=aInfo.x,size=aInfo.y,tone=aInfo.z,phase=aInfo.w;
+      vType=type;
+      vMetalPoint=vec4(0.);vMetalNormal=vec3(0.);
+      float x=aPos.x*uRotate.x-aPos.z*uRotate.y,z=aPos.x*uRotate.y+aPos.z*uRotate.x;
+      vec2 px=uBase+uUnit*vec2(x,aPos.y-.175*z);
+      float clip=-.90*z, scale=uUnit/305.,diam=size*scale;
+      float alpha=1.;vec3 col=vec3(1.);
+      if (type == 27.) {
+        float front = smoothstep(-.40, .60, z / max(.025, length(aPos.xz)));
+        float pulse = .5 + .5 * sin(uTime * (.85 + .33 * tone) + phase);
+        col = mix(vec3(.90,.95,1.), vec3(1.,.88,.66), tone);
+        alpha = (.12 + .88 * front) * (.64 + .36 * pulse);
+        diam *= (.86 + .15 * front) * (.94 + .11 * pulse);
+        clip -= .012;
+      } else if(type>=15. && type<=18.) {
+        float near=smoothstep(-.42,.25,z);
+        float breath=.5+.5*sin((1.09+.48*tone)*uTime+phase);
+        float moving=.5+.5*sin(5.4*aPos.y-.80*uTime+phase*.17);
+        float luminous=(.74+.22*breath*breath+.10*moving)*(.39+.61*near);
+        vec3 pearl=vec3(.81,.92,1.);
+        vec3 champagne=mix(uLight,vec3(1.,.79,.46),.48);
+        col=mix(pearl,champagne,smoothstep(.30,.70,tone));
+        alpha=luminous;
+        clip-=type==16. ? .030 : .017;
+        if(type==16.) alpha*=.19;
+        if(type==17.) alpha*=.33+.48*pow(breath,4.);
+        if(type==18.) alpha*=.74;
+      } else if(type<=7.) {
+        float surface=clamp(.40+.58*z/(.065+.33*(1.65-aPos.y))-.12*x,0.,1.);
+        float flick=.76+.24*sin(uTime*(1.14+.39*tone)+phase);
+        if(type==0.) {
+          col=mix(vec3(.050,.128,.107),uTree*.60,tone*(.36+.64*surface));
+          alpha=.27+.26*surface;
+        } else if(type==1.) {
+          vec3 deep=mix(vec3(.036,.105,.092),uTree*.20,.46);
+          vec3 body=mix(uTree,vec3(.39,.54,.28),.41);
+          vec3 silver=mix(body,vec3(.81,.86,.63),.79);
+          float lit=clamp((tone-.19)*1.14+.30*(surface-.5),0.,1.);
+          col=mix(deep,body,smoothstep(.05,.69,lit));
+          col=mix(col,silver,.87*smoothstep(.52,1.,lit));
+          col*=.83+.19*surface;
+          alpha=.76+.19*tone;
+          clip-=.0004;
+        } else if(type==3.) {
+          col=mix(mix(uTree,vec3(.53,.66,.37),.58),vec3(.91,.97,.78),tone);
+          alpha=(.42+.48*surface)*(.56+.43*tone)*flick;
+          clip-=.0025;
+        } else if(type==4. || type==5.) {
+          col=mix(mix(uTree,vec3(.77,.87,.63),.75),mix(uLight,vec3(1.,.995,.91),.64),.13+.86*smoothstep(.39,.91,tone));
+          alpha=(.52+.46*surface)*(.61+.37*tone)*(.80+.20*flick);
+          if(type==5.) alpha*=.55+.45*sin(uTime*1.6+phase)*sin(uTime*1.6+phase);
+          clip-=.0033;
+        } else if(type==6.) {
+          col=mix(mix(uTree,vec3(.64,.79,.49),.6),mix(uLight,vec3(.91,.95,.72),.36),phase);
+          alpha=(.09+.18*tone)*(.34+.66*surface);
+          clip-=.001;
+        } else {
+          col=mix(vec3(.095,.070,.070),vec3(.31,.23,.17),tone*(.56+.40*surface));
+          alpha=.79;
+        }
+      } else if(type==8. || type==19.) {
+        // The socket, raised facets and glows all share the tree's exact signed yaw.
+        // Local +y remains on the trunk axis for every phase, including the edge and reverse.
+        const float topperScale=.0785;
+        mat3 pose=mat3(vec3(uRotate.x,0.,uRotate.y),vec3(0.,1.,0.),vec3(-uRotate.y,0.,uRotate.x));
+        vec3 p=pose*aPos;
+        vec3 world=vec3(0.,1.635,0.)+topperScale*p;
+        px=uBase+uUnit*vec2(world.x,world.y-.175*world.z);
+        if(type==19.) {
+          clip=.091;
+          col=mix(vec3(1.,.794,.419),vec3(1.,.927,.731),.40+.35*(1.-length(aPos.xy)));
+          float visibleSide=.50+.445*(phase<10. ? 1. : -1.)*uRotate.x;
+          alpha=1.14*tone*visibleSide*(.93+.07*sin(uTime*.83+.2*phase));
+        } else {
+          clip=-.90*world.z-.00012;diam=1.;
+          float material=length(aInfo.yzw);
+          vec3 face=normalize(aInfo.yzw);
+          float radius=length(aPos.xy), wall=step(1.30,material);
+          // A pressed panel has gently convex sides and a softened ridge, not a perfectly flat plane.
+          vec3 dome=normalize(vec3(aPos.xy*.75,sign(face.z)*(.57+.22*(1.-radius))));
+          float roundness=mix(.13+.065*(1.-smoothstep(.04,.72,radius)),.035,wall);
+          vec3 rounded=normalize(mix(face,dome,roundness)+vec3(aPos.xy*.067*(1.-wall),0.));
+          vMetalNormal=pose*rounded;
+          vMetalPoint=vec4(p,material);
+        }
+      } else if(type==9.) {
+        px=uBase+uUnit*vec2(0.,aPos.y);
+        clip=.096;vMetalPoint.xy=uRotate;
+        col=vec3(1.,.885,.625);alpha=.98+.02*sin(uTime*.83);
+      } else if(type==10.) {
+        px=aPos.xy*uScreen;diam=size*max(.68,scale);col=mix(vec3(.39,.50,.61),vec3(.88,.91,.88),tone);
+        alpha=(.15+.47*tone)*smoothstep(0.,.10,(px.y-uBase.y-.57*uUnit)/uScreen.y);
+      } else if(type==29.) {
+        float edge=aPos.x<0. ? 0. : uScreen.x;
+        float horizon=uBase.y+.60*uUnit;
+        px=vec2(mix(uBase.x,edge,abs(aPos.x)),mix(horizon,uScreen.y,.035+.90*aPos.y));
+        clip=.92;
+        diam=size*max(.76,scale);
+        col=mix(vec3(.74,.83,.98),vec3(1.,.91,.76),smoothstep(.55,.96,tone));
+        alpha=(.57+.30*tone)*(.86+.14*sin(.62*uTime+phase));
+      } else if(type>=11. && type<=13.) {
+        // Keep the shallow arc near the trunk. Compress and soften the farther ground in depth.
+        float radius=length(aPos.xz);
+        float recession=1./(1.+.23*max(0.,-z-1.25));
+        float elevation=aPos.y-.175*z*recession;
+        px=uBase+uUnit*vec2(x*recession,elevation);
+        clip=.88;
+        float front=smoothstep(-4.8,1.32,z);
+        float mist=1.-smoothstep(.505,.61,elevation);
+        float clearFoot=mix(.42,1.,smoothstep(.065,.34,radius));
+        float facet=smoothstep(.74,.965,tone)*smoothstep(.40,.88,phase/6.283185);
+        float spark=facet*(.73+.27*pow(.5+.5*sin(.72*uTime+phase),2.));
+        float grainScale=max(.72,scale)*(.72+.53*front)*sqrt(recession);
+        diam=(size+.62*facet)*grainScale*(.82+.46*spark);
+        vec3 frost=mix(vec3(.38,.45,.61),vec3(.83,.885,.99),tone*tone);
+        float warmth=.35*(1.-smoothstep(.30,1.55,radius));
+        vec3 crystal=mix(vec3(.86,.925,1.),vec3(1.,.92,.79),warmth);
+        col=mix(frost,crystal,.90*spark);
+        float baseOpacity=(.105+.47*pow(tone,1.42))*(.62+.38*front);
+        if(type==12.) baseOpacity*=.85;
+        alpha=mix(baseOpacity,.78+.17*front,spark)*mist*clearFoot;
+        alpha*=.93+.07*sin(.73*uTime+phase);
+      } else if(type==28.) {
+        // Near the branches, falling flakes follow the tree's turn with a loose wind drift.
+        float snowTime=uTime*uSnow;
+        float fall=fract(aPos.y+snowTime*(.058+.051*aPos.z));
+        float y=mix(1.88,-.07,fall);
+        float flutter=sin(.61*snowTime+6.28318*aPos.x+phase);
+        float radius=.15+.34*aPos.x+(.32+.12*aPos.x)*smoothstep(.07,.90,fall)+.014*flutter;
+        float heading=phase+snowTime*uTurnRate*(.65+.45*tone)+.055*flutter;
+        float depth=radius*sin(heading);
+        float front=smoothstep(-.65,.70,sin(heading));
+        px=uBase+uUnit*vec2(radius*cos(heading),y-.175*depth);
+        clip=-.90*depth;
+        diam=(size+.22)*max(.76,scale)*(.81+.39*front);
+        col=mix(vec3(.63,.72,.80),vec3(.94,.97,1.),.36+.45*front+.19*tone);
+        float life=smoothstep(.005,.075,fall)*(1.-smoothstep(.90,.99,fall));
+        alpha=(.29+.23*tone+.35*front+.055*smoothstep(4.,7.5,size))*life;
+      } else {
+        float vel=(.013+.051*aPos.z)*uSnow;
+        vec2 uv=fract(vec2(aPos.x + .011*sin(uTime*uSnow*.32+phase)+uTime*vel*.13,aPos.y-uTime*vel));
+        px=uv*(uScreen+12.)-6.; diam=size*max(.78,scale)*(.56+.85*aPos.z);
+        col=mix(vec3(.48,.58,.67),vec3(.94,.96,1.),aPos.z);
+        alpha=.26+.49*aPos.z+.085*smoothstep(4.,7.5,size);
+      }
+      // Warm light from the socket brushes only the very highest needles.
+      if((type==1. || type==3.) && aPos.y>1.487) {
+        vec3 ds=(aPos-vec3(0.,1.608,0.))*vec3(20.,12.8,20.);
+        float warmth=.32*smoothstep(1.487,1.576,aPos.y)*exp(-dot(ds,ds));
+        col=mix(col,vec3(1.,.855,.56),warmth);
+      }
+      gl_Position=vec4(2.*px/uScreen-1.,clip,1.);
+      gl_PointSize=max(1.,diam*uDpr);
+      vColor=vec4(col,alpha);
+    }`;
+  const fragment=`
+    precision mediump float; varying lowp vec4 vColor;varying mediump float vType;
+    varying mediump vec4 vMetalPoint;
+    varying mediump vec3 vMetalNormal;
+    uniform mediump vec2 uTopperContour[10];
+    vec2 spinTopperPoint(vec2 vertex,vec2 rotation){
+      return vec2(rotation.x*vertex.x,vertex.y-.175*rotation.y*vertex.x);
+    }
+    float topperEdgeDistance(vec2 p,vec2 a,vec2 b) {
+      vec2 edge=b-a;
+      float along=clamp(dot(p-a,edge)/max(.00001,dot(edge,edge)),0.,1.);
+      vec2 diff=p-(a+along*edge);
+      return dot(diff,diff);
+    }
+    vec4 projectedTopperGlow(vec2 rotation,float pulse) {
+      // This one sprite contains the optical falloff of the actual ten moving edges.
+      // Its footprint turns from five lobes into a slender sheet at a quarter rotation.
+      vec2 q=(gl_PointCoord-vec2(.5))*vec2(1.,-1.);
+      vec2 p=q*(116./(305.*.0785));
+      vec2 previous=spinTopperPoint(uTopperContour[9],rotation);
+      vec2 crest=vec2(-.19*rotation.y,-.175*.19*rotation.x);
+      float d2=16.;
+      for(int i=0;i<10;++i) {
+        vec2 tip=spinTopperPoint(uTopperContour[i],rotation);
+        d2=min(d2,topperEdgeDistance(p,previous,tip));
+        if(mod(float(i),2.)<.5) d2=min(d2,topperEdgeDistance(p,crest,tip*.86));
+        previous=tip;
+      }
+      float nearLight=exp(-d2/.022),falloff=exp(-d2/.15),air=exp(-d2/.53);
+      float edgeOn=.73+.27*abs(rotation.x);
+      float wrap=.86+.14*smoothstep(-.91,.83,-.45*p.x+.88*p.y);
+      float alpha=(.26*nearLight+.21*falloff+.095*air)*edgeOn*wrap*pulse;
+      alpha*=1.-smoothstep(.85,1.,2.*max(abs(q.x),abs(q.y)));
+      vec3 amber=vec3(1.,.716,.39),cream=vec3(1.,.934,.706);
+      vec3 hue=mix(amber,cream,.22+.65*falloff+.12*nearLight);
+      return vec4(hue,alpha);
+    }
+    vec3 shadeSatinBrass() {
+      vec3 n=normalize(vMetalNormal),v=normalize(vec3(0.,1.310,7.487)-vMetalPoint.xyz);
+      const vec3 overhead=vec3(-.440,.680,.587);
+      const vec3 snow=vec3(.619,.102,.779);
+      float k=max(dot(n,overhead),0.),fill=max(dot(n,snow),0.);
+      float mat=vMetalPoint.w,wall=step(1.30,mat),rim=step(1.10,mat)*(1.-wall);
+      float collar=step(1.51,mat),back=1.-smoothstep(.965,.992,mat);
+      vec3 reflected=reflect(-v,n);
+      // A large patch of lit sky rolls over the folds. The reverse is a quieter, satin brass.
+      float sky=.5+.5*reflected.y;
+      float patch=reflected.y-.37*reflected.x-.14;
+      float broad=exp(-patch*patch/.255)*(.63+.37*smoothstep(-.51,.81,reflected.z));
+      float incidence=clamp(.33+.38*k+.16*fill+.13*sky,0.,1.);
+      // Pale champagne surface with its original satin folds.
+      vec3 honey=mix(vec3(.772,.612,.343),vec3(1.,.948,.708),incidence);
+      honey=mix(honey,vec3(.786,.620,.383),back*.14+wall*.27);
+      float sheen=(.212*broad+.207*pow(max(dot(n,normalize(v+overhead)),0.),6.)+
+                   .151*pow(max(dot(n,normalize(v+snow)),0.),4.))*(1.-.22*back);
+      // Only the narrow turned-over lip can pick up a brighter edge reflection.
+      sheen+=rim*(.035+.100*k*broad);
+      vec3 gold=mix(honey,vec3(1.,.983,.833),clamp(sheen,0.,.70));
+      gold=mix(gold,vec3(.867,.708,.465),wall*.14);
+      // Light shining through the shallow folds retains a warmer rim and a cream center.
+      float softCore=1.-smoothstep(.04,1.05,length(vMetalPoint.xyz*vec3(1.,.90,1.)));
+      float lit=.18+.15*softCore+.085*broad;
+      gold=mix(gold,vec3(1.,.976,.795),lit*(1.-.37*wall)*(1.-.11*back));
+      vec3 socket=mix(vec3(.410,.294,.172),vec3(.84,.688,.437),.14+.52*k+.22*fill);
+      return mix(gold,socket,collar*.87);
+    }
+    void main(){
+      vec4 c=vColor;
+      if(vType==8.) {gl_FragColor=vec4(shadeSatinBrass(),1.);return;}
+      if(vType==9.) {gl_FragColor=projectedTopperGlow(vMetalPoint.xy,c.a);return;}
+      if(vType==19.) {
+        vec2 p=2.*gl_PointCoord-1.;float r=length(p);
+        if(r>=1.) discard;
+        c.a*=exp(-4.9*r*r)*(1.-smoothstep(.64,1.,r));
+        gl_FragColor=c;return;
+      }
+      if (vType == 27.) {
+        vec2 p = gl_PointCoord * 2. - 1.;
+        float r = length(p);
+        if (r > 1.) discard;
+        vec2 q = abs(vec2(.978 * p.x - .208 * p.y, .208 * p.x + .978 * p.y));
+        float h = q.y / (.020 + .115 * exp(-6. * q.x));
+        float v = q.x / (.024 + .115 * exp(-6. * q.y));
+        float rays = .81 * exp(-h*h - 1.75*q.x) + exp(-v*v - 1.40*q.y);
+        float core = exp(-75. * r*r);
+        c.rgb = mix(c.rgb, vec3(1.,1.,.96), .83 * core);
+        c.a *= min(1., core + rays + .18 * exp(-7. * r*r))
+             * (1. - smoothstep(.70, 1., r));
+        gl_FragColor = c;
+        return;
+      }
+      if(vType>=15. && vType<=18.) {
+        vec2 p=2.*gl_PointCoord-1.;float r=length(p);
+        if(r>=1.) discard;
+        if(vType==15.) {
+          float hot=1.-smoothstep(.044,.213,r);
+          c.rgb=mix(c.rgb,vec3(1.,.99,.95),.86*hot);
+          c.a*=min(1.,hot*.88+.66*exp(-26.*r*r)+.28*exp(-6.8*r*r))*(1.-smoothstep(.70,1.,r));
+        } else if(vType==16.) {
+          c.a*=exp(-4.25*r*r)*(1.-smoothstep(.61,1.,r));
+        } else if(vType==17.) {
+          vec2 axis=vec2(.955*p.x-.296*p.y,.296*p.x+.955*p.y);
+          float ray=exp(-33.*min(abs(axis.x),abs(axis.y)))*(1.-smoothstep(.10,.94,r));
+          c.a*=ray;
+        } else {
+          c.rgb=mix(c.rgb,vec3(.97,1.,.92),.36);
+          c.a*=1.-smoothstep(.13,1.,r);
+        }
+        gl_FragColor=c;return;
+      }
+      if(vType!=8.) {
+        vec2 p=gl_PointCoord*2.-1.;float r=length(p);if(r>1.) discard;
+        if(vType==0. || vType==6.) {
+          c.a*=exp(-4.0*r*r)*(1.-smoothstep(.72,1.,r));
+        } else if(vType==5.) {
+          float star=.31*exp(-19.*min(abs(p.x+.16*p.y),abs(p.y-.16*p.x)))*(1.-smoothstep(.25,1.,r));
+          c.a*=.92*exp(-6.8*r*r)+star;
+        } else if(vType==29.) {
+          float pin=1.-smoothstep(.18,.49,r);
+          c.a*=min(1.,.92*pin+.30*exp(-4.9*r*r))*(1.-smoothstep(.63,1.,r));
+        } else if(vType==14. || vType==28.) {
+          c.a*=(1.-smoothstep(.12,1.,r))*(.89+.11*exp(-4.*r*r));
+        } else if(vType==12.) {c.a*=exp(-2.0*r*r)*(1.-smoothstep(.58,1.,r));}
+        else {c.a*=1.-smoothstep(.27,1.,r);}
+        if(c.a<.018 && vType!=6. && vType!=9.) discard;
+      }
+      gl_FragColor=c;
+    }`;
+  function program(vs,fs,attributes,uniforms) {
+    const p=gl.createProgram();
+    for(const [type,source] of [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]]) {
+      const shader=gl.createShader(type);gl.shaderSource(shader,source);gl.compileShader(shader);
+      if(!gl.getShaderParameter(shader,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(shader));
+      gl.attachShader(p,shader);gl.deleteShader(shader);
+    }
+    gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error(gl.getProgramInfoLog(p));
+    const out={p};for(const a of attributes)out[a]=gl.getAttribLocation(p,a);
+    for(const u of uniforms)out[u]=gl.getUniformLocation(p,u);return out;
+  }
+  function upload(data) {
+    const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(data),gl.STATIC_DRAW);return b;
+  }
+  // Spread the ornaments over actual, exposed shoot tips, with room to hang below each tip.
+  function chooseBaubles() {
+    const arrangement=[
+      [1.347,1.60,.0184,0],[1.206,-.38,.0189,1],[1.093,2.81,.0216,0],
+      [.974,-1.36,.0214,0],[.889,.57,.0248,0],[.798,-3.00,.0227,1],
+      [.685,1.70,.0263,0],[.607,-.58,.0265,1],[.505,2.92,.0266,0],
+      [.425,.31,.0292,0],[.359,-1.90,.0276,1]
+    ];
+    const used=[];
+    const azimuthBins=48,heightBins=50,envelope=new Float32Array(azimuthBins*heightBins);
+    function azimuth(x,z){return (Math.atan2(z,x)+TAU)%TAU;}
+    function cell(a,y) {
+      const i=Math.min(heightBins-1,Math.max(0,Math.floor(y/.034)));
+      const j=(Math.floor(a*azimuthBins/TAU)%azimuthBins+azimuthBins)%azimuthBins;
+      return i*azimuthBins+j;
+    }
+    for(const p of baubleSites) {
+      const c=cell(azimuth(p[0],p[2]),p[1]);
+      envelope[c]=Math.max(envelope[c],Math.hypot(p[0],p[2]));
+    }
+    for(const [height,angle,radius,finish] of arrangement) {
+      let best=null,bestScore=Infinity;
+      for(const p of baubleSites) {
+        const [x,y,z]=p,dy=(y-height)/.099;
+        if(Math.abs(dy)>1.9) continue;
+        const a=azimuth(x,z),da=Math.atan2(Math.sin(a-angle),Math.cos(a-angle));
+        const radial=Math.hypot(x,z),depth=clamp((1.54-y)/1.37);
+        const outside=radial/Math.max(.035,radiusAt(depth));
+        const centerY=y-radius*1.53-.012;
+        const below=Math.max(envelope[cell(a,centerY)],envelope[cell(a,centerY+.014)]);
+        const crowded=Math.max(0,(below-radial-radius*.28)/.065);
+        const inner=Math.max(0,1.17-outside);
+        const score=dy*dy+.92*(da/.65)**2+5.6*inner*inner+1.75*crowded*crowded-.40*Math.min(1.5,outside);
+        if(score>=bestScore || used.some(b=>(b.anchor[0]-x)**2+(b.anchor[1]-y)**2+(b.anchor[2]-z)**2<.020)) continue;
+        best=p;bestScore=score;
+      }
+      if(best) {
+        const [x,y,z]=best;
+        const scale=.78;
+        used.push({anchor:[x,y,z],center:[x,y-scale*(radius*1.53+.012),z],radius:scale*radius,finish});
+      }
+    }
+    return used;
+  }
+  const baubles=chooseBaubles();
+  const glassMesh=[];
+  function ornamentVertex(p,n,mat) {
+    glassMesh.push(p[0],p[1],p[2],n[0],n[1],n[2],mat);
+  }
+  function ornamentTriangle(a,b,c,material) {
+    ornamentVertex(a[0],a[1],material);ornamentVertex(b[0],b[1],material);ornamentVertex(c[0],c[1],material);
+  }
+  function ornamentQuad(a,b,c,d,m) {ornamentTriangle(a,b,c,m);ornamentTriangle(a,c,d,m);}
+  for(const bauble of baubles) {
+    const {anchor,center,radius:r,finish}=bauble, [x,y,z]=center;
+    const last=20,rows=14;
+    function shell(theta,latitude) {
+      const h=Math.sin(latitude),p=Math.cos(latitude);
+      const n=[p*Math.cos(theta),h,p*Math.sin(theta)];
+      return [[x+r*n[0],y+r*n[1],z+r*n[2]],n];
+    }
+    for(let j=0;j<rows;++j) {
+      const a=-Math.PI*.5+Math.PI*j/rows,b=-Math.PI*.5+Math.PI*(j+1)/rows;
+      for(let i=0;i<last;++i) {
+        const u=TAU*i/last,v=TAU*(i+1)/last;
+        ornamentQuad(shell(u,a),shell(v,a),shell(v,b),shell(u,b),finish);
+      }
+    }
+    // Crimped brass cap and its small, rolled lip.
+    const levels=[[.913,.28],[.985,.31],[1.115,.265],[1.158,.28],[1.187,.205],[1.187,.0]];
+    for(let j=1;j<levels.length;++j) for(let i=0;i<20;++i) {
+      function capAt(level,index) {
+        const a=TAU*index/20,[h,rad]=levels[level],flute=(index%2?-1:1)*(level<3?.014:.005);
+        const rr=r*Math.max(0,rad+flute);
+        const peg=level===levels.length-1;
+        const n=peg?[0,1,0]:[Math.cos(a),level===3?.43:.11,Math.sin(a)];
+        return [[x+rr*Math.cos(a),y+r*h,z+rr*Math.sin(a)],n];
+      }
+      ornamentQuad(capAt(j-1,i),capAt(j-1,i+1),capAt(j,i+1),capAt(j,i),2);
+    }
+    const heading=Math.atan2(z,x)+1.19,dx=Math.cos(heading),dz=Math.sin(heading);
+    const loopR=r*.186, loopWire=Math.max(.000874,r*.041), loopY=y+r*1.35;
+    function loopAt(i,j){
+      const a=TAU*i/14,b=TAU*j/6,ca=Math.cos(a),sa=Math.sin(a),cb=Math.cos(b),sb=Math.sin(b);
+      const n=[dx*ca*cb-dz*sb,sa*cb,dz*ca*cb+dx*sb];
+      return [[x+dx*ca*loopR+n[0]*loopWire,loopY+sa*loopR+n[1]*loopWire,z+dz*ca*loopR+n[2]*loopWire],n];
+    }
+    for(let i=0;i<14;++i) for(let j=0;j<6;++j)
+      ornamentQuad(loopAt(i,j),loopAt(i+1,j),loopAt(i+1,j+1),loopAt(i,j+1),2);
+    const stringR=.000858;
+    function filament(i,t) {
+      const a=TAU*i/7,cy=loopY+loopR+(anchor[1]-loopY-loopR)*t;
+      const n=[Math.cos(a),0,Math.sin(a)];
+      return [[x+n[0]*stringR,cy,z+n[2]*stringR],n];
+    }
+    for(let i=0;i<7;++i) ornamentQuad(filament(i,0),filament(i+1,0),filament(i+1,1),filament(i,1),3);
+  }
+  const glassVertex=`
+    precision highp float;
+    attribute vec3 aGlassPosition,aGlassNormal;attribute float aGlassFinish;
+    uniform vec2 uScreen,uBase,uRotate;uniform float uUnit;
+    varying mediump vec3 vN,vSite;varying mediump float vFinish,vNear;
+    void main(){
+      vec3 p=aGlassPosition;
+      float x=p.x*uRotate.x-p.z*uRotate.y,z=p.x*uRotate.y+p.z*uRotate.x;
+      vec2 screen=uBase+uUnit*vec2(x,p.y-.175*z);
+      gl_Position=vec4(2.*screen/uScreen-1.,-.90*z,1.);
+      vec3 n=aGlassNormal;
+      vN=vec3(n.x*uRotate.x-n.z*uRotate.y,n.y,n.x*uRotate.y+n.z*uRotate.x);
+      vSite=vec3(x,p.y,z); vFinish=aGlassFinish; vNear=smoothstep(-.45,.38,z);
+    }`;
+  const glassFragment=`
+    precision mediump float;
+    varying mediump vec3 vN,vSite;varying mediump float vFinish,vNear;
+    void main(){
+      vec3 n=normalize(vN),v=normalize(vec3(0.,.175,1.));
+      vec2 outward=normalize(vSite.xz+vec2(.0001));
+      vec3 skyKey=normalize(vec3(-.53,.73,.44));
+      vec3 reflected=reflect(-v,n);
+      float direct=max(0.,dot(n,skyKey));
+      float openSide=.5+.5*dot(outward,reflected.xz);
+      float setting=.5+.5*sin(14.8*vSite.y+3.8*vSite.x-4.7*vSite.z);
+      // The glass sees a broad opening in the sky on one side, with the crown
+      // above and behind it. The sky reflection fades at the needle silhouette.
+      float boughShade=smoothstep(.12,.91,reflected.y*.54-dot(reflected.xz,outward)*.65+.19);
+      float skyPatch=smoothstep(.20,.88,dot(reflected,normalize(vec3(-.56+.16*outward.x,.72,.28))));
+      skyPatch*= (.65+.35*openSide)*(1.-.66*boughShade);
+      vec3 opening=normalize(vec3(-.66+.21*outward.x,.73-.12*setting,.28+.10*outward.y));
+      float shoulder=smoothstep(.67,.97,dot(reflected,opening))*(.72+.28*openSide);
+      float snowAngle=(reflected.y+.31+.13*reflected.x)/.30;
+      float snowBand=exp(-snowAngle*snowAngle)*
+                    (.32+.68*openSide)*(1.-.43*boughShade);
+      vec3 lampDirection=normalize(vec3(-.39+.58*outward.x,.15+.44*setting,.40+.32*outward.y));
+      float softLamp=smoothstep(.64,.97,dot(reflected,lampDirection))*(.35+.65*setting);
+      vec3 color;
+      if(vFinish<1.5){
+        vec3 shade=mix(vec3(.156,.041,.067),vec3(.214,.149,.078),vFinish);
+        vec3 enamel=mix(vec3(.602,.156,.190),vec3(.709,.550,.303),vFinish);
+        float light=.12+.65*direct+.13*max(0.,dot(n,normalize(vec3(.62,-.12,.72))));
+        color=mix(shade,enamel,light)*(.83+.17*vNear);
+        color*=1.-.18*boughShade;
+        vec3 skyTint=mix(vec3(.595,.531,.535),vec3(.687,.632,.487),vFinish);
+        color=mix(color,skyTint,skyPatch*(.19+.08*setting)+.16*shoulder+.085*snowBand);
+        color+=softLamp*mix(vec3(.080,.055,.041),vec3(.090,.071,.043),vFinish);
+      } else {
+        color=mix(vec3(.255,.183,.111),vec3(.663,.531,.333),.20+.56*direct);
+        color=mix(color,vec3(.75,.672,.492),.20*skyPatch+.09*softLamp);
+        if(vFinish>2.5) color*=.74;
+      }
+      gl_FragColor=vec4(color,1.);
+    }`;
+  const ornamentShader=program(glassVertex,glassFragment,['aGlassPosition','aGlassNormal','aGlassFinish'],
+    ['uScreen','uBase','uUnit','uRotate']);
+  const ornamentBuffer=upload(glassMesh),ornamentCount=glassMesh.length/7;
+  glassMesh.length=0;
+  function paintBaubles(seconds,width,height,unit,cx,base) {
+    const p=ornamentShader;
+    gl.useProgram(p.p);gl.uniform2f(p.uScreen,width,height);gl.uniform2f(p.uBase,cx,base);
+    gl.uniform1f(p.uUnit,unit);gl.uniform2f(p.uRotate,Math.cos(seconds*speed),Math.sin(seconds*speed));
+    gl.bindBuffer(gl.ARRAY_BUFFER,ornamentBuffer);
+    gl.enableVertexAttribArray(p.aGlassPosition);gl.enableVertexAttribArray(p.aGlassNormal);
+    gl.enableVertexAttribArray(p.aGlassFinish);
+    gl.vertexAttribPointer(p.aGlassPosition,3,gl.FLOAT,false,28,0);
+    gl.vertexAttribPointer(p.aGlassNormal,3,gl.FLOAT,false,28,12);
+    gl.vertexAttribPointer(p.aGlassFinish,1,gl.FLOAT,false,28,24);
+    gl.drawArrays(gl.TRIANGLES,0,ornamentCount);
+    gl.disableVertexAttribArray(p.aGlassPosition);gl.disableVertexAttribArray(p.aGlassNormal);
+    gl.disableVertexAttribArray(p.aGlassFinish);
+    gl.useProgram(scene.p);gl.enableVertexAttribArray(scene.aPos);gl.enableVertexAttribArray(scene.aInfo);
+  }
+
+  const bg=program(screenVertex,screenFragment,['aPoint'],['uScreen','uBase','uUnit','uSkyTop','uHorizon','uGround','uGroundTurn']);
+  const scene=program(vertex,fragment,['aPos','aInfo'],['uScreen','uBase','uUnit','uDpr','uTime','uSnow','uTurnRate','uRotate','uTree','uLight','uTopperContour[0]']);
+  const bgBuffer=upload([-1,-1,3,-1,-1,3]), batches={};
+  for(const [name,values] of Object.entries(groups)) {batches[name]={buffer:upload(values),count:values.length/7};values.length=0;}
+  const pal=settings.palette || {};
+  gl.useProgram(bg.p);gl.uniform3fv(bg.uSkyTop,color(pal.skyTop,'#0a102a'));
+  gl.uniform3fv(bg.uHorizon,color(pal.skyHorizon,'#283a6a'));gl.uniform3fv(bg.uGround,color(pal.snowGround,'#17223f'));
+  gl.useProgram(scene.p);
+  gl.uniform2fv(scene['uTopperContour[0]'],new Float32Array(shape.flat()));
+  gl.uniform3fv(scene.uTree,color(settings.treeColor,'#5bb58a'));gl.uniform3fv(scene.uLight,color(pal.light,'#ffedbe'));
+  gl.uniform1f(scene.uSnow,Number.isFinite(settings.snowSpeed)?settings.snowSpeed:1);
+  const speed=Number.isFinite(settings.turnSpeed)?settings.turnSpeed:.38;
+  const groundSpeed=speed/3;
+  gl.uniform1f(scene.uTurnRate,speed);
+  gl.depthFunc(gl.LEQUAL);gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+  function paint(name,mode=gl.POINTS) {
+    const b=batches[name];gl.bindBuffer(gl.ARRAY_BUFFER,b.buffer);gl.vertexAttribPointer(scene.aPos,3,gl.FLOAT,false,28,0);
+    gl.vertexAttribPointer(scene.aInfo,4,gl.FLOAT,false,28,12);gl.drawArrays(mode,0,b.count);
+  }
+
+  // Light travels in path order, from the foot of the spiral to its tip.
+  const trailVertex=`
+    precision highp float;
+    attribute vec4 aTrail,aMote;
+    attribute float aTurn;
+    uniform vec2 uScreen,uBase,uRotation;
+    uniform float uUnit,uDpr,uSeconds;
+    uniform vec2 uHeads;
+    uniform float uPairLight,uDrawOpacity,uTotalTurns;
+    varying mediump vec4 vLight;
+    varying mediump float vFlow;
+    varying mediump vec2 vPin;
+
+    float risingLight(float along,float head) {
+      float behind=(head-along)/uTotalTurns;
+      float wake=max(behind,0.);
+      float crest=exp(-pow(wake/.061,2.));
+      float tail=exp(-wake/.100);
+      return smoothstep(-.038,-.002,behind)*(1.-smoothstep(.19,.28,wake))
+             *(.58*crest+.42*tail);
+    }
+
+    void main(){
+      float u=aTrail.w, phase=aMote.w;
+      float x=aTrail.x*uRotation.x-aTrail.z*uRotation.y;
+      float z=aTrail.x*uRotation.y+aTrail.z*uRotation.x;
+      float front=smoothstep(-.70,.68,z/max(.025,length(aTrail.xz)));
+      float flow = uPairLight*max(risingLight(aTurn,uHeads.x),risingLight(aTurn,uHeads.y));
+      float daylight=.84+.16*smoothstep(-.86,.90,sin(18.3*u+.86*cos(8.7*u)));
+      float shimmer=.94+.06*sin(.98*uSeconds+phase);
+      vec3 rose=vec3(1.,.736,.687), champagne=vec3(1.,.852,.671), ivory=vec3(1.,.976,.872);
+      vec3 hue=mix(rose,champagne,smoothstep(.03,.57,aMote.z));
+      hue=mix(hue,ivory,.64*smoothstep(.50,.99,aMote.z));
+      vec3 litGold=mix(vec3(1.,.878,.598),vec3(1.,.985,.888),.46+.54*aMote.z);
+      hue=mix(hue,litGold,flow);
+      float still=aMote.y*(.20+.80*front)*daylight*shimmer*.88;
+      float lit=(.66+.34*front)*(.93+.07*aMote.y);
+      float alpha=mix(still,lit,flow);
+      float fade=smoothstep(.001,.019,u)*(1.-smoothstep(.970,1.,u));
+      vLight=vec4(hue,alpha*fade*uDrawOpacity);
+      vFlow=flow;
+      vec2 px=uBase+uUnit*vec2(x,aTrail.y-.175*z);
+      gl_Position=vec4(2.*px/uScreen-1.,-.90*z-.0027,1.);
+      // The crest brightens the optical core. The dim outer skirt grows only a little.
+      float pixels=max(1.,aMote.x*max(.69,uUnit/305.)*uDpr*(1.+.44*flow));
+      float scintillation=step(5.93,phase)*smoothstep(.46,.81,aMote.y)*smoothstep(.48,.88,flow);
+      vPin=vec2(pixels,scintillation*(.72+.28*sin(1.6*uSeconds+phase)));
+      gl_PointSize=pixels;
+    }`;
+  const trailFragment=`
+    precision mediump float;
+    varying mediump vec4 vLight;
+    varying mediump float vFlow;
+    varying mediump vec2 vPin;
+    void main(){
+      vec2 p=gl_PointCoord*2.-1.;
+      float r2=dot(p,p);
+      if(r2>=1.) discard;
+      float r=sqrt(r2), aa=min(.395,.98/vPin.x);
+      float pinRadius=mix(.265,.382,vFlow);
+      float pin=1.-smoothstep(max(.015,pinRadius-aa),pinRadius+aa,r);
+      float shoulder=(.25+.055*vFlow)*exp(-8.8*r2)+.069*exp(-4.1*r2);
+      vec2 axis=abs(vec2(.957*p.x-.290*p.y,.290*p.x+.957*p.y));
+      float glint=vPin.y*.58*exp(-26.*min(axis.x,axis.y))*(1.-smoothstep(.34,.93,r));
+      float energy=1.-pow(max(0.,1.-vLight.a),1.19);
+      float opacity=energy*min(1.,pin+shoulder+glint)*(1.-smoothstep(.71,1.,r2));
+      if(opacity<.009) discard;
+      vec3 pearl=mix(vLight.rgb,vec3(1.,.986,.912),pin*(.31+.27*vFlow)+.11*glint);
+      gl_FragColor=vec4(pearl,opacity);
+    }`;
+  const paths=settings.trailPath || Array.from({length:841},(_,i)=>{
+    const u=i/840,depth=.980-.958*u;
+    const turns=3.45*(1-u)+.045*Math.sin(Math.PI*u);
+    const angle=TAU*(turns+.031*Math.sin(8.7*depth+.4))+1.06;
+    const spread=1.165+.062*Math.cos(1.6*angle+depth);
+    const r=radiusAt(depth)*spread+.011+.021*depth;
+    const y=1.545-1.37*depth+(.009+.020*depth)*Math.sin(angle+.43);
+    return [r*Math.cos(angle),y,r*Math.sin(angle),u];
+  });
+  const trailShader=program(trailVertex,trailFragment,['aTrail','aMote','aTurn'],
+    ['uScreen','uBase','uRotation','uUnit','uDpr','uSeconds','uHeads','uPairLight','uDrawOpacity','uTotalTurns']);
+  // Step by physical distance to keep nearby lamps distinct on the wide lower turns.
+  const moteRand=rng(0x3b42d87),moteshape=[],distances=[0];
+  // Unwrap the azimuth of the actual spiral. Its pitch varies up the tree.
+  const turns=[0];
+  for(let i=1;i<paths.length;i++) {
+    const a=paths[i-1],b=paths[i];
+    distances.push(distances[i-1]+Math.hypot(b[0]-a[0],b[1]-a[1],b[2]-a[2]));
+    const sweep=Math.atan2(a[2]*b[0]-a[0]*b[2],a[0]*b[0]+a[2]*b[2]);
+    turns.push(turns[i-1]+sweep/TAU);
+  }
+  const totalTurns=turns[turns.length-1];
+  const trailLength=distances[distances.length-1];
+  function scatterLightMotes(layer,step,spread) {
+    let k=1, index=0;
+    for(let along=step*moteRand();along<trailLength;along+=step*(.62+.87*moteRand()),++index) {
+      while(k<paths.length-1 && along>distances[k]) k++;
+      const a=paths[k-1],b=paths[k],segment=Math.max(.000001,distances[k]-distances[k-1]);
+      const f=(along-distances[k-1])/segment,u=a[3]+f*(b[3]-a[3]);
+      const x=a[0]+(b[0]-a[0])*f,y=a[1]+(b[1]-a[1])*f,z=a[2]+(b[2]-a[2])*f;
+      // An orthonormal basis perpendicular to the path keeps the whole cloud in world space.
+      const tx=(b[0]-a[0])/segment,ty=(b[1]-a[1])/segment,tz=(b[2]-a[2])/segment;
+      const radius=Math.max(.000001,Math.hypot(x,z)),rx=x/radius,rz=z/radius;
+      const dotT=rx*tx+rz*tz;
+      let nx=rx-dotT*tx,ny=-dotT*ty,nz=rz-dotT*tz;
+      const n=Math.max(.000001,Math.hypot(nx,ny,nz));nx/=n;ny/=n;nz/=n;
+      const bx=ty*nz-tz*ny,by=tz*nx-tx*nz,bz=tx*ny-ty*nx;
+      const wave=.91+.16*Math.sin(14.7*u+.61*Math.cos(23*u));
+      const sigma=spread*wave*(.59+.41*smooth(.02,.30,1-u));
+      // Distribute neighbors through different sectors of the spiral's cross-section.
+      // The quieter wings drift farther on one side, and the favored side changes along the turn.
+      const angle=TAU*(index*.61803399+layer*.317+.14*(moteRand()-.5)+.08*(moteRand()-.5));
+      const radialSample=(index*.75487767+layer*.431+1.41+.19*(moteRand()-.5)+.11*(moteRand()-.5))%1;
+      const radiusInBand=Math.sqrt(-2*Math.log(Math.max(.021,1-radialSample)));
+      const fringe=smooth(.60,2.22,radiusInBand), bias=12.1*u+.82*Math.sin(16.2*u+.7);
+      const lean=1+fringe*(.215*Math.cos(angle-bias)+.12*(moteRand()-.5));
+      const radial=sigma*radiusInBand*lean, irregular=.08*(moteRand()-.5);
+      const offset=radial*Math.cos(angle)*(1+irregular);
+      const cross=radial*Math.sin(angle)*(1.03-irregular);
+      const side=Math.min(1,Math.hypot(offset,cross)/(3*sigma));
+      const diameter=layer===0?6.25+3.20*moteRand():layer===1?3.75+2.70*moteRand():2.35+2.10*moteRand();
+      const energy=(layer===0?.86+.12*moteRand():layer===1?.64+.28*moteRand():.42+.31*moteRand())*(1.-.15*side);
+      moteshape.push(x+nx*offset+bx*cross,y+ny*offset+by*cross,z+nz*offset+bz*cross,u,
+                     diameter,energy,moteRand(),TAU*moteRand(),turns[k-1]+f*(turns[k]-turns[k-1]));
+    }
+  }
+  scatterLightMotes(0,.0124,.0168);
+  scatterLightMotes(1,.0074,.0376);
+  scatterLightMotes(2,.0107,.0586);
+  const trailMotes={buffer:upload(moteshape),count:moteshape.length/9};
+  const turnsPerSecond=totalTurns/6.27;
+  // Each crest carries a cluster of pearls following the same spiral as the fixed motes.
+  const movingSparkCount=36, sparkSeed=rng(0x6f4bbe09);
+  const movingSparkData=new Float32Array(movingSparkCount*9);
+  const movingSparkOffsets=new Float32Array(movingSparkCount*3);
+  for(let i=0;i<movingSparkCount;++i) {
+    const t=i===0 ? 0 : (i-.26+.52*sparkSeed())/(movingSparkCount-.7);
+    const lag=.055*totalTurns*Math.pow(t,1.18);
+    const around=TAU*sparkSeed(), spread=(.008+.017*t)*Math.sqrt(sparkSeed());
+    movingSparkOffsets[3*i]=lag;
+    movingSparkOffsets[3*i+1]=Math.cos(around)*spread;
+    movingSparkOffsets[3*i+2]=Math.sin(around)*spread;
+    movingSparkData[9*i+4]=2.08+1.59*(1-t)+1.25*sparkSeed();
+    movingSparkData[9*i+5]=.80+.115*(1-t)+.020*sparkSeed();
+    movingSparkData[9*i+6]=.81+.18*sparkSeed();
+    movingSparkData[9*i+7]=.02+6.24*sparkSeed();
+  }
+  const movingSparkBuffer=gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER,movingSparkBuffer);
+  gl.bufferData(gl.ARRAY_BUFFER,movingSparkData,gl.DYNAMIC_DRAW);
+  function bindTrailAttributes() {
+    gl.vertexAttribPointer(trailShader.aTrail,4,gl.FLOAT,false,36,0);
+    gl.vertexAttribPointer(trailShader.aMote,4,gl.FLOAT,false,36,16);
+    gl.vertexAttribPointer(trailShader.aTurn,1,gl.FLOAT,false,36,32);
+  }
+  function drawFlowHeadParticles(head) {
+    if(paths.length<2) return;
+    for(let i=0;i<movingSparkCount;++i) {
+      const j=i*3,k=i*9,turn=Math.max(0,head-movingSparkOffsets[j]);
+      let left=0,right=paths.length-1;
+      while(right-left>1) {
+        const middle=(left+right)>>1;
+        if(turns[middle]<=turn) left=middle; else right=middle;
+      }
+      const a=paths[left],b=paths[right];
+      const f=clamp((turn-turns[left])/(turns[right]-turns[left]));
+      const x=a[0]+(b[0]-a[0])*f,y=a[1]+(b[1]-a[1])*f,z=a[2]+(b[2]-a[2])*f;
+      const r=Math.max(.00001,Math.hypot(x,z)), radial=movingSparkOffsets[j+1];
+      movingSparkData[k]=x+radial*x/r;
+      movingSparkData[k+1]=y+movingSparkOffsets[j+2];
+      movingSparkData[k+2]=z+radial*z/r;
+      movingSparkData[k+3]=a[3]+f*(b[3]-a[3]);
+      movingSparkData[k+8]=turn;
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER,movingSparkBuffer);
+    gl.bufferSubData(gl.ARRAY_BUFFER,0,movingSparkData);
+    bindTrailAttributes();
+    gl.drawArrays(gl.POINTS,0,movingSparkCount);
+  }
+  function paintLightTrails(seconds,width,height,unit,cx,base) {
+    gl.useProgram(trailShader.p);
+    gl.uniform2f(trailShader.uScreen,width,height);gl.uniform2f(trailShader.uBase,cx,base);
+    gl.uniform1f(trailShader.uUnit,unit);gl.uniform1f(trailShader.uDpr,canvas.width/width);
+    gl.uniform1f(trailShader.uSeconds,seconds);
+    // One clock for both levels. Fade and restart the pair together at the end.
+    const travel=totalTurns-1;
+    const firstHead=(.23*totalTurns+seconds*turnsPerSecond)%travel;
+    const secondHead=firstHead+1;
+    const pairLight=smooth(0,.10,firstHead)*smooth(0,.12,travel-firstHead);
+    gl.uniform2f(trailShader.uHeads,firstHead,secondHead);
+    gl.uniform1f(trailShader.uTotalTurns,totalTurns);
+    gl.uniform1f(trailShader.uPairLight,pairLight);
+    gl.uniform1f(trailShader.uDrawOpacity,1);
+    gl.uniform2f(trailShader.uRotation,Math.cos(seconds*speed),Math.sin(seconds*speed));
+    gl.bindBuffer(gl.ARRAY_BUFFER,trailMotes.buffer);
+    gl.enableVertexAttribArray(trailShader.aTrail);gl.enableVertexAttribArray(trailShader.aMote);
+    gl.enableVertexAttribArray(trailShader.aTurn);
+    bindTrailAttributes();
+    gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawArrays(gl.POINTS,0,trailMotes.count);
+    gl.uniform1f(trailShader.uDrawOpacity,pairLight);
+    drawFlowHeadParticles(firstHead);
+    drawFlowHeadParticles(secondHead);
+    gl.disableVertexAttribArray(trailShader.aTrail);gl.disableVertexAttribArray(trailShader.aMote);
+    gl.disableVertexAttribArray(trailShader.aTurn);
+    gl.useProgram(scene.p);gl.enableVertexAttribArray(scene.aPos);gl.enableVertexAttribArray(scene.aInfo);
+  }
+
+  return {render(seconds,viewport) {
+    const width=canvas.clientWidth,height=canvas.clientHeight;if(!width||!height)return;
+    const dpr=Math.min(window.devicePixelRatio||1,1.55,2410/Math.max(width,height));
+    const rw=Math.max(1,Math.round(width*dpr)),rh=Math.max(1,Math.round(height*dpr));
+    if(canvas.width!==rw || canvas.height!==rh){canvas.width=rw;canvas.height=rh;}
+    const r=viewport||{left:width*.15,top:0,width:width*.85,height};
+    const unit=Math.min(r.height*.468,r.width*.71), cx=r.left+r.width*.5, base=height-r.top-r.height*.894;
+    gl.viewport(0,0,rw,rh);gl.depthMask(true);gl.clear(gl.DEPTH_BUFFER_BIT);gl.disable(gl.DEPTH_TEST);gl.disable(gl.BLEND);
+    const turnX=Math.cos(seconds*speed),turnZ=Math.sin(seconds*speed);
+    const groundX=Math.cos(seconds*groundSpeed),groundZ=Math.sin(seconds*groundSpeed);
+    gl.useProgram(bg.p);gl.uniform2f(bg.uGroundTurn,groundX,groundZ);gl.uniform2f(bg.uScreen,width,height);gl.uniform2f(bg.uBase,cx,base);gl.uniform1f(bg.uUnit,unit);
+    gl.disableVertexAttribArray(scene.aInfo);gl.bindBuffer(gl.ARRAY_BUFFER,bgBuffer);gl.enableVertexAttribArray(bg.aPoint);
+    gl.vertexAttribPointer(bg.aPoint,2,gl.FLOAT,false,0,0);gl.drawArrays(gl.TRIANGLES,0,3);gl.disableVertexAttribArray(bg.aPoint);
+    gl.useProgram(scene.p);gl.uniform2f(scene.uScreen,width,height);gl.uniform2f(scene.uBase,cx,base);
+    gl.uniform1f(scene.uUnit,unit);gl.uniform1f(scene.uDpr,dpr);gl.uniform1f(scene.uTime,seconds);
+    gl.enableVertexAttribArray(scene.aPos);
+    gl.enableVertexAttribArray(scene.aInfo);gl.enable(gl.BLEND);gl.depthMask(false);
+    gl.uniform2f(scene.uRotate,groundX,groundZ);
+    paint('sky');
+    gl.uniform2f(scene.uRotate,turnX,turnZ);
+    paint('shade');
+    gl.enable(gl.DEPTH_TEST);gl.depthMask(true);paint('pine');paint('star',gl.TRIANGLES);
+    paintBaubles(seconds,width,height,unit,cx,base);
+    gl.depthMask(false);paint('frost');paint('glow');paint('pearls');
+    gl.blendFunc(gl.SRC_ALPHA,gl.ONE);paint('fairy');
+    gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+    paintLightTrails(seconds,width,height,unit,cx,base);
+    paint('driftingSnow');
+    gl.disable(gl.DEPTH_TEST);paint('snow');
+  }};
+}
+
+</script>
+<script>
+(() => {
+    "use strict";
+    const data = /*__PYTHON_DATA__*/;
+    const settings = data.settings;
+    const canvas = document.querySelector("#scene");
+    const stats = window.winterStats = {
+        frames: 0,
+        targetFPS: Math.min(60, Math.max(1, Number(settings.targetFPS) || 60)),
+        measuredFPS: 0,
+        ready: false
+    };
+    const interval = 1000 / stats.targetFPS;
+    document.querySelector("#greeting").textContent = settings.greeting;
+    const tickCodeScroll = startCodeDisplay(data.source, data.firstLine, settings.codeScrollSpeed);
+
+    let scene;
+    let viewport = getSceneViewport();
+    let nextFrame;
+    let started;
+    let sampleStart;
+    let sampleFrames = 0;
+    let request;
+    const updateViewport = () => { viewport = getSceneViewport(); };
+    window.addEventListener("resize", updateViewport);
+    if (window.ResizeObserver) {
+        new ResizeObserver(updateViewport).observe(document.querySelector("#tree-viewport"));
+    }
+
+    function showError(error) {
+        stats.ready = false;
+        stats.error = String(error);
+        const label = document.querySelector("#greeting");
+        label.setAttribute("role", "alert");
+        label.textContent = "图形窗口未能启动。请用支持 WebGL 的浏览器打开动画。";
+        console.error(error);
+    }
+
+    function animate(now) {
+        if (started === undefined) started = now;
+        if (nextFrame === undefined) nextFrame = now;
+        if (now + 1.5 >= nextFrame) {
+            tickCodeScroll(now);
+            try {
+                scene.render((now - started) * settings.playbackSpeed / 1000, viewport);
+            } catch (error) {
+                showError(error);
+                return;
+            }
+            stats.frames++;
+            stats.ready = true;
+            if (sampleStart === undefined) sampleStart = now;
+            else sampleFrames++;
+            if (now - sampleStart >= 1500) {
+                stats.measuredFPS = Math.round(sampleFrames * 10000 / (now - sampleStart)) / 10;
+                sampleStart = now;
+                sampleFrames = 0;
+            }
+            nextFrame += interval;
+            if (nextFrame <= now - 1.5) {
+                nextFrame += Math.ceil((now - nextFrame - 1.5) / interval) * interval;
+            }
+        }
+        request = requestAnimationFrame(animate);
+    }
+
+    function start() {
+        try {
+            scene = startWinterScene(canvas, settings);
+            nextFrame = undefined;
+            sampleStart = undefined;
+            sampleFrames = 0;
+            request = requestAnimationFrame(animate);
+        } catch (error) {
+            showError(error);
+        }
+    }
+    canvas.addEventListener("webglcontextlost", event => {
+        event.preventDefault();
+        cancelAnimationFrame(request);
+        stats.ready = false;
+    });
+    canvas.addEventListener("webglcontextrestored", start);
+    start();
+})();
+
 </script>
 </body>
 </html>
+'''
+MUSIC_CONTROL = r'''<audio id="soundtrack" loop preload="metadata" src="__AUDIO_SOURCE__"></audio>
+<button id="music-button" type="button" aria-label="背景音乐" title="播放音乐" aria-pressed="false">
+    <span class="music-indicator" aria-hidden="true"></span>音乐
+</button>
+<script>
+(() => {
+    const audio = document.getElementById("soundtrack");
+    const button = document.getElementById("music-button");
+    audio.volume = .74;
+    let desired = true;
+    function showState() {
+        const playing = !audio.paused && !audio.ended;
+        button.setAttribute("aria-pressed", String(playing));
+        button.title = playing ? "暂停音乐" : "播放音乐";
+    }
+    function attemptPlay() {
+        if (!desired || document.hidden) return;
+        const attempt = audio.play();
+        if (attempt) attempt.catch(showState);
+    }
+    button.addEventListener("click", () => {
+        if (audio.paused) {
+            desired = true;
+            attemptPlay();
+        } else {
+            desired = false;
+            audio.pause();
+        }
+    });
+    for (const event of ["play", "playing", "pause", "ended", "error"]) {
+        audio.addEventListener(event, showState);
+    }
+    document.addEventListener("visibilitychange", () => {
+        if (document.hidden) audio.pause();
+        else attemptPlay();
+    });
+    window.addEventListener("pagehide", () => audio.pause());
+    window.addEventListener("pageshow", attemptPlay);
+    attemptPlay();
+})();
+</script>
+'''
+
+
+MAC_PLAYER = r'''import AppKit
+import WebKit
+
+final class WinterWindow: NSObject, NSApplicationDelegate, WKNavigationDelegate {
+    let page: URL
+    var window: NSWindow?
+    init(page: URL) { self.page = page }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        let bounds = NSScreen.main?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 850)
+        let frame = NSRect(x: 0, y: 0, width: min(1152, bounds.width * 0.94),
+                           height: min(648, bounds.height * 0.90))
+        let view = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                            backing: .buffered, defer: false)
+        let menu = NSMenu()
+        let appItem = NSMenuItem()
+        menu.addItem(appItem)
+        appItem.submenu = NSMenu()
+        appItem.submenu?.addItem(withTitle: "退出冬夜圣诞树", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        let windowItem = NSMenuItem()
+        menu.addItem(windowItem)
+        windowItem.submenu = NSMenu(title: "窗口")
+        windowItem.submenu?.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
+        NSApp.mainMenu = menu
+        view.title = "冬夜圣诞树 · 林间流光"
+        view.minSize = NSSize(width: min(400, frame.width), height: min(320, frame.height))
+        view.isReleasedWhenClosed = false
+        view.backgroundColor = NSColor(calibratedRed: 0.03, green: 0.06, blue: 0.12, alpha: 1)
+        let configuration = WKWebViewConfiguration()
+        configuration.mediaTypesRequiringUserActionForPlayback = []
+        let web = WKWebView(frame: frame, configuration: configuration)
+        web.navigationDelegate = self
+        view.contentView = web
+        window = view
+        view.center()
+        view.makeKeyAndOrderFront(nil)
+        if #available(macOS 14.0, *) { NSApp.activate() } else { NSApp.activate(ignoringOtherApps: true) }
+        web.loadFileURL(page, allowingReadAccessTo: page)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        exit(1)
+    }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        exit(1)
+    }
+}
+
+guard CommandLine.arguments.count == 2 else { exit(2) }
+let page = URL(fileURLWithPath: CommandLine.arguments[1]).standardizedFileURL
+let app = NSApplication.shared
+let delegate = WinterWindow(page: page)
+app.setActivationPolicy(.regular)
+app.delegate = delegate
+app.run()
+'''
+
+
+if __name__ == "__main__":
+    main()
