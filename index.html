@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>圣诞树</title>
+<style>
+  body{margin:0;height:100vh;overflow:hidden;background:#050a18;
+       display:flex;align-items:center;justify-content:center}
+  .tree{position:relative;width:320px;height:430px}
+  .tier{position:absolute;left:50%;transform:translateX(-50%);
+        background:linear-gradient(160deg,#35d07f,#1c7a45);
+        clip-path:polygon(50% 0,100% 100%,0 100%)}
+  .t1{width:150px;height:110px;bottom:240px}
+  .t2{width:220px;height:140px;bottom:140px}
+  .t3{width:290px;height:170px;bottom:30px}
+  .trunk{position:absolute;left:50%;transform:translateX(-50%);
+         bottom:0;width:44px;height:60px;background:#6b3e26;border-radius:4px}
+  .star{position:absolute;left:50%;top:0;transform:translateX(-50%);
+        font-size:42px;color:#ffd93b;text-shadow:0 0 15px #ffd93b;
+        animation:tw 1.5s infinite}
+  @keyframes tw{50%{transform:translateX(-50%) scale(1.2)}}
+  .light{position:absolute;width:10px;height:10px;border-radius:50%;
+         animation:bl 1.3s infinite}
+  @keyframes bl{50%{opacity:.2;transform:scale(.7)}}
+  .snow{position:absolute;top:-10px;background:#fff;border-radius:50%;
+        animation:fall linear infinite}
+  @keyframes fall{to{transform:translateY(110vh) translateX(20px)}}
+</style>
+</head>
+<body>
+<div class="tree" id="tree">
+  <div class="star">★</div>
+  <div class="tier t1"></div>
+  <div class="tier t2"></div>
+  <div class="tier t3"></div>
+  <div class="trunk"></div>
+</div>
+<script>
+const tree=document.getElementById('tree');
+const colors=['#ff3b30','#ffd60a','#4dabf7','#ff9f1c','#f783ac','#b197fc'];
+
+for(let i=0;i<30;i++){
+  const d=document.createElement('div');
+  d.className='light';
+  d.style.left=8+Math.random()*84+'%';
+  d.style.top=10+Math.random()*78+'%';
+  d.style.background=colors[i%colors.length];
+  d.style.boxShadow='0 0 10px '+d.style.background;
+  d.style.animationDelay=Math.random()*2+'s';
+  tree.appendChild(d);
+}
+
+for(let i=0;i<60;i++){
+  const s=document.createElement('div');
+  s.className='snow';
+  const size=2+Math.random()*4;
+  s.style.width=s.style.height=size+'px';
+  s.style.left=Math.random()*100+'vw';
+  s.style.opacity=0.3+Math.random()*0.7;
+  s.style.animationDuration=4+Math.random()*6+'s';
+  s.style.animationDelay=-Math.random()*10+'s';
+  document.body.appendChild(s);
+}
+</script>
+</body>
+</html>
